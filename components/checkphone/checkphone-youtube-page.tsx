@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { CheckPhoneBilingualText } from "@/components/checkphone/checkphone-bilingual-text";
 import { CheckPhoneDebugErrorCard } from "@/components/checkphone/checkphone-debug-error-card";
+import { CheckPhoneImageCover, useCheckPhoneImageAutomation } from "@/components/checkphone/checkphone-image-cover";
 import { ConfirmDialog } from "@/components/ui";
 import type { Character } from "@/lib/character-types";
 import type {
@@ -197,11 +198,19 @@ function VideoCard({
   return (
     <article className="cp-youtube-video-wrap">
       <button type="button" className="cp-youtube-video-card" onClick={onToggle}>
-        <div className="cp-youtube-thumb" aria-hidden="true">
+        <CheckPhoneImageCover
+          image={video}
+          alt={video.title}
+          className="cp-youtube-thumb"
+          overlay={(
+            <>
+              <b>{video.durationLabel}</b>
+              {progressPercent !== null ? <i style={{ width: `${progressPercent}%` }} /> : null}
+            </>
+          )}
+        >
           <span>{getThumbnailLabel(video)}</span>
-          <b>{video.durationLabel}</b>
-          {progressPercent !== null ? <i style={{ width: `${progressPercent}%` }} /> : null}
-        </div>
+        </CheckPhoneImageCover>
         <div className="cp-youtube-video-main">
           <div className="cp-youtube-video-title-row">
             <h3><CheckPhoneBilingualText text={video.title} tone="youtube" variant="inline" /></h3>
@@ -236,6 +245,8 @@ export function CheckPhoneYoutubePage({ character, onBack }: CheckPhoneYoutubePa
   const [debugParseError, setDebugParseError] = useState<string | null>(null);
   const [debugNormalizeError, setDebugNormalizeError] = useState<string | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+
+  useCheckPhoneImageAutomation(snapshot, setSnapshot);
 
   useEffect(() => {
     let cancelled = false;
@@ -419,11 +430,19 @@ export function CheckPhoneYoutubePage({ character, onBack }: CheckPhoneYoutubePa
               <div className="cp-youtube-history-strip">
                 {watchHistory.slice(0, 4).map((video) => (
                   <button key={video.id} type="button" className="cp-youtube-strip-card" onClick={() => navigate("history")}>
-                    <div className="cp-youtube-strip-thumb">
+                    <CheckPhoneImageCover
+                      image={video}
+                      alt={video.title}
+                      className="cp-youtube-strip-thumb"
+                      overlay={(
+                        <>
+                          <b>{video.durationLabel}</b>
+                          <i style={{ width: `${getYoutubeProgressPercent(video)}%` }} />
+                        </>
+                      )}
+                    >
                       <span>{getThumbnailLabel(video)}</span>
-                      <b>{video.durationLabel}</b>
-                      <i style={{ width: `${getYoutubeProgressPercent(video)}%` }} />
-                    </div>
+                    </CheckPhoneImageCover>
                     <strong><CheckPhoneBilingualText text={video.title} tone="youtube" variant="inline" /></strong>
                     <small>{video.channelName}</small>
                   </button>

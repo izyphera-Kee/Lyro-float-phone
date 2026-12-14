@@ -37,6 +37,7 @@ import {
 } from "@phosphor-icons/react";
 import { CheckPhoneBilingualText } from "@/components/checkphone/checkphone-bilingual-text";
 import { CheckPhoneDebugErrorCard } from "@/components/checkphone/checkphone-debug-error-card";
+import { CheckPhoneImageCover, useCheckPhoneImageAutomation } from "@/components/checkphone/checkphone-image-cover";
 import { ConfirmDialog } from "@/components/ui";
 import type { Character } from "@/lib/character-types";
 import type {
@@ -173,6 +174,8 @@ export function CheckPhoneDouyinPage({
   const detailTouchStartYRef = useRef<number | null>(null);
   const detailLastWheelAtRef = useRef(0);
   const detailSettleTimerRef = useRef<number | null>(null);
+
+  useCheckPhoneImageAutomation(snapshot, setSnapshot);
 
   useEffect(() => {
     let cancelled = false;
@@ -513,7 +516,10 @@ export function CheckPhoneDouyinPage({
     const showCaptionControls = !isPreview;
     return (
       <div className="cp-douyin-detail-layer" style={layerStyle}>
-        <div
+        <CheckPhoneImageCover
+          image={video}
+          alt={getDouyinVideoText(video) || video.title}
+          className="cp-douyin-generated-frame"
           style={{
             position: "absolute",
             inset: 0,
@@ -525,16 +531,19 @@ export function CheckPhoneDouyinPage({
               "radial-gradient(circle at 18% 14%, rgba(255,255,255,0.22), transparent 30%), linear-gradient(145deg, #3a3c43 0%, #14151a 100%)",
             color: "rgba(255,255,255,0.78)",
           }}
+          overlay={(
+            <div
+              aria-hidden="true"
+              style={{
+                position: "absolute",
+                inset: 0,
+                zIndex: 2,
+                background:
+                  "linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.34) 100%), rgba(0,0,0,0.22)",
+              }}
+            />
+          )}
         >
-          <div
-            aria-hidden="true"
-            style={{
-              position: "absolute",
-              inset: 0,
-              background:
-                "linear-gradient(180deg, rgba(0,0,0,0.12) 0%, rgba(0,0,0,0.34) 100%), rgba(0,0,0,0.22)",
-            }}
-          />
           {getDouyinVideoText(video) ? (
             <div
               style={{
@@ -554,7 +563,7 @@ export function CheckPhoneDouyinPage({
               <CheckPhoneBilingualText text={getDouyinVideoText(video)} tone="light" />
             </div>
           ) : null}
-        </div>
+        </CheckPhoneImageCover>
 
         <div
           style={{
@@ -1208,18 +1217,24 @@ export function CheckPhoneDouyinPage({
                     color: "rgba(38,42,48,0.7)",
                   }}
                 >
-                  {video.coverIcon ? (
-                    <span
-                      style={{
-                        position: "relative",
-                        zIndex: 1,
-                        fontSize: "calc(30px*var(--app-text-scale,1))",
-                        lineHeight: 1,
-                      }}
-                    >
-                      {video.coverIcon}
-                    </span>
-                  ) : null}
+                  <CheckPhoneImageCover
+                    image={video}
+                    alt={getDouyinVideoText(video) || video.title}
+                    style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}
+                  >
+                    {video.coverIcon ? (
+                      <span
+                        style={{
+                          position: "relative",
+                          zIndex: 1,
+                          fontSize: "calc(30px*var(--app-text-scale,1))",
+                          lineHeight: 1,
+                        }}
+                      >
+                        {video.coverIcon}
+                      </span>
+                    ) : null}
+                  </CheckPhoneImageCover>
                   <span
                     aria-hidden="true"
                     style={{

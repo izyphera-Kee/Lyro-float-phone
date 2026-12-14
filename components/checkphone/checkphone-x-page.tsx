@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { CheckPhoneBilingualText } from "@/components/checkphone/checkphone-bilingual-text";
 import { CheckPhoneDebugErrorCard } from "@/components/checkphone/checkphone-debug-error-card";
+import { CheckPhoneImageCover, useCheckPhoneImageAutomation } from "@/components/checkphone/checkphone-image-cover";
 import { ConfirmDialog } from "@/components/ui";
 import type { Character } from "@/lib/character-types";
 import type {
@@ -212,6 +213,8 @@ export function CheckPhoneXPage({ character, onBack }: CheckPhoneXPageProps) {
   const [debugParseError, setDebugParseError] = useState<string | null>(null);
   const [debugNormalizeError, setDebugNormalizeError] = useState<string | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+
+  useCheckPhoneImageAutomation(snapshot, setSnapshot);
 
   useEffect(() => {
     let cancelled = false;
@@ -465,10 +468,10 @@ export function CheckPhoneXPage({ character, onBack }: CheckPhoneXPageProps) {
                         </div>
                       ) : null}
                       {mediaDescription ? (
-                        <div className="cp-x-media-preview">
+                        <CheckPhoneImageCover image={entry} alt={mediaDescription} className="cp-x-media-preview">
                           <div className="cp-x-media-sheen" aria-hidden="true" />
                           <CheckPhoneBilingualText text={mediaDescription} className="cp-x-media-caption" tone="light" />
-                        </div>
+                        </CheckPhoneImageCover>
                       ) : null}
                       <div className="cp-x-action-row" aria-hidden="true">
                         <span><MessageCircle size={16} strokeWidth={2.1} />{formatXMetric(getEntryReplyCount(entry))}</span>

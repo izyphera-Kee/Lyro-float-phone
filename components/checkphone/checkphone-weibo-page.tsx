@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 import { CheckPhoneBilingualText, normalizeCheckPhoneText } from "@/components/checkphone/checkphone-bilingual-text";
 import { CheckPhoneDebugErrorCard } from "@/components/checkphone/checkphone-debug-error-card";
+import { CheckPhoneImageCover, useCheckPhoneImageAutomation } from "@/components/checkphone/checkphone-image-cover";
 import { ConfirmDialog } from "@/components/ui";
 import type { Character } from "@/lib/character-types";
 import type {
@@ -27,7 +28,6 @@ import type {
   CheckPhoneWeiboPayload,
   CheckPhoneWeiboPost,
   CheckPhoneWeiboThread,
-  CheckPhoneWeiboTone,
   CheckPhoneWeiboTopic,
 } from "@/lib/checkphone-config";
 import { generateCheckPhoneWeibo } from "@/lib/checkphone-engine";
@@ -126,17 +126,15 @@ function orderWeiboCommentsForDisplay(
   return ordered;
 }
 
-function WeiboMedia({
-  icon,
-  tone,
-}: {
-  icon: string;
-  tone: CheckPhoneWeiboTone;
-}) {
+function WeiboMedia({ post }: { post: CheckPhoneWeiboPost }) {
   return (
-    <div className={`cp-weibo-media cp-weibo-media--${tone}`}>
-      <span className="cp-weibo-media-icon">{icon}</span>
-    </div>
+    <CheckPhoneImageCover
+      image={post}
+      alt={post.mediaDescription || post.body}
+      className={`cp-weibo-media cp-weibo-media--${post.tone}`}
+    >
+      <span className="cp-weibo-media-icon">{post.mediaIcon}</span>
+    </CheckPhoneImageCover>
   );
 }
 
@@ -282,7 +280,7 @@ function WeiboPostCard({
 
         {post.mediaIcon && (
           <div style={{ marginBottom: "12px" }}>
-            <WeiboMedia icon={post.mediaIcon} tone={post.tone} />
+            <WeiboMedia post={post} />
           </div>
         )}
       </div>
@@ -368,6 +366,8 @@ export function CheckPhoneWeiboPage({
     null,
   );
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+
+  useCheckPhoneImageAutomation(snapshot, setSnapshot);
 
   useEffect(() => {
     let cancelled = false;
