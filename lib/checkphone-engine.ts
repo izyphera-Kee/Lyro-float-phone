@@ -1213,7 +1213,7 @@ function appendCharacterPhoneChatRules(messages: LLMMessage[], characterId: stri
     }
 }
 
-const XIAOHONGSHU_REQUEST_BUDGET_BYTES = 26_000;
+const CHECKPHONE_SINGLE_APP_REQUEST_BUDGET_BYTES = 26_000;
 
 function utf8Length(value: string): number {
   return new TextEncoder().encode(value).byteLength;
@@ -1246,13 +1246,14 @@ function extractTaggedPrompt(source: string, tag: string): string {
 }
 
 /**
- * Xiaohongshu has an unusually large output contract. On mobile browsers a
- * single 40KB+ merged prompt can fail before the provider receives it. Keep
- * the complete contract and identity anchors, then compact only optional
- * context into a predictable UTF-8 byte budget.
+ * Check-phone prompts can inherit a large preset, world books and memories.
+ * On mobile browsers a large merged prompt may fail before the provider
+ * receives it. Keep the selected app's complete output contract and identity
+ * anchors, then compact only optional context into a predictable UTF-8 budget.
  */
-function compactXiaohongshuMessages(
+function compactCheckPhoneAppMessages(
   messages: LLMMessage[],
+  appId: CheckPhoneAppId,
   character: { name: string; persona?: string; personality?: string },
   userIdentity: { name: string; bio?: string; customSettings?: string } | null | undefined,
   snapshotSummary: string,
@@ -1262,10 +1263,12 @@ function compactXiaohongshuMessages(
       ? message.content
       : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n"))
     .join("\n\n");
-  if (utf8Length(allText) <= XIAOHONGSHU_REQUEST_BUDGET_BYTES) return messages;
+  if (utf8Length(allText) <= CHECKPHONE_SINGLE_APP_REQUEST_BUDGET_BYTES) return messages;
 
-  const contract = extractTaggedPrompt(allText, "checkphone_xiaohongshu_instruction");
+  const contractTag = `checkphone_${appId}_instruction`;
+  const contract = extractTaggedPrompt(allText, contractTag);
   const bilingual = extractTaggedPrompt(allText, "checkphone_bilingual_text_instruction");
+  const appLabel = CHECKPHONE_APP_SPECS[appId].label;
   const identity = [
     `【手机主人】${character.name}`,
     character.persona ? `【角色设定】${truncateUtf8(character.persona, 4_200)}` : "",
@@ -1281,18 +1284,18 @@ function compactXiaohongshuMessages(
     .replace(/data:[^\s;]+;base64,[A-Za-z0-9+/=]+/g, "[图片数据已省略]")
     .trim();
   const systemText = [
-    contract || "请生成查手机中的小红书页面，严格遵循下方字段契约。",
+    contract || `请生成查手机中的${appLabel}页面，严格遵循该应用原有的字段契约。`,
     bilingual,
     identity,
   ].filter(Boolean).join("\n\n");
   const snapshotText = snapshotSummary
-    ? `【上次小红书快照摘要】\n${truncateUtf8(snapshotSummary, 3_600)}`
+    ? `【上次${appLabel}快照摘要】\n${truncateUtf8(snapshotSummary, 3_600)}`
     : "";
   const fixedUserText = [
     snapshotText,
-    "【本次任务】生成完整的小红书首页、视频、我的笔记和消息。上下文为控制移动端请求体已压缩；数量、字段、评论及人物来源规则仍必须全部遵守。只输出契约要求的正文。",
+    `【本次任务】生成完整的${appLabel}页面内容。上下文已为控制移动端请求体压缩；数量、字段、评论及人物关系规则仍必须全部遵守。只输出契约要求的正文。`,
   ].filter(Boolean).join("\n\n");
-  const remaining = Math.max(2_000, XIAOHONGSHU_REQUEST_BUDGET_BYTES - utf8Length(systemText) - utf8Length(fixedUserText) - 600);
+  const remaining = Math.max(2_000, CHECKPHONE_SINGLE_APP_REQUEST_BUDGET_BYTES - utf8Length(systemText) - utf8Length(fixedUserText) - 600);
   const headBudget = Math.floor(remaining * 0.35);
   const tailBudget = remaining - headBudget;
   const compactContext = utf8Length(withoutContracts) <= remaining
@@ -1303,11 +1306,11 @@ function compactXiaohongshuMessages(
       ].filter(Boolean).join("\n…\n");
 
   return [
-    { role: "system", content: systemText, _debugMeta: { marker: "checkphone_xiaohongshu_compact_contract" } },
+    { role: "system", content: systemText, _debugMeta: { marker: `checkphone_${appId}_compact_contract` } },
     {
       role: "user",
       content: [compactContext ? `【压缩后的相关上下文】\n${compactContext}` : "", fixedUserText].filter(Boolean).join("\n\n"),
-      _debugMeta: { marker: "checkphone_xiaohongshu_compact_context" },
+      _debugMeta: { marker: `checkphone_${appId}_compact_context` },
     },
   ];
 }
@@ -1381,8 +1384,8 @@ async function buildCheckPhoneAppMessages(
       ].join("\n"),
     });
   }
-  if (appId === "xiaohongshu" && batchAppIds.length === 1) {
-    return compactXiaohongshuMessages(messages, character, userIdentity, options?.snapshotSummary ?? "");
+  if (batchAppIds.length === 1) {
+    return compactCheckPhoneAppMessages(messages, appId, character, userIdentity, options?.snapshotSummary ?? "");
   }
   return messages;
 }
