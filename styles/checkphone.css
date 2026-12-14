@@ -19971,3 +19971,65 @@
 .cp-scroll-guard > * {
   flex-shrink: 0;
 }
+.cp-checkphone-image-cover {
+  position: relative;
+  overflow: hidden;
+}
+
+.cp-checkphone-generated-image {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cp-checkphone-image-status {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 10px;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(20, 22, 27, 0.46);
+  font-size: calc(11px * var(--app-text-scale, 1));
+  text-align: center;
+  backdrop-filter: blur(3px);
+}
+
+.cp-checkphone-image-status > span {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+  border: 2px solid rgba(255, 255, 255, 0.38);
+  border-top-color: rgba(255, 255, 255, 0.95);
+  border-radius: 50%;
+  animation: cp-spin 0.8s linear infinite;
+}
+
+.cp-checkphone-image-cover--ready > :not(.cp-checkphone-generated-image) {
+  z-index: 2;
+}
+
+.cp-photo-generated-layer {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cp-photo-feature-caption,
+.cp-photo-open-hit,
+.cp-photo-mini-card > span,
+.cp-photo-grid-item > span {
+  position: relative;
+  z-index: 3;
+}

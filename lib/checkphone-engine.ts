@@ -1,6 +1,6 @@
 import { loadCharacters } from "./character-storage";
 import { normalizeBilingualTextInput, splitBilingualText } from "./bilingual-text";
-import { previewMessagesForApi, sendLLMRequest } from "./chat-engine";
+import { previewMessagesForApi, sendLLMRequest, sendLLMRequestPreferStream } from "./chat-engine";
 import { getChatMessagePreview, loadChatMessages, loadChatSessions, type ChatMessage, type ChatSession } from "./chat-storage";
 import { loadChatScope } from "./chat-scope-storage";
 import {
@@ -1213,6 +1213,105 @@ function appendCharacterPhoneChatRules(messages: LLMMessage[], characterId: stri
     }
 }
 
+const XIAOHONGSHU_REQUEST_BUDGET_BYTES = 26_000;
+
+function utf8Length(value: string): number {
+  return new TextEncoder().encode(value).byteLength;
+}
+
+function truncateUtf8(value: string, maxBytes: number, fromEnd = false): string {
+  if (maxBytes <= 0) return "";
+  if (utf8Length(value) <= maxBytes) return value;
+  const characters = Array.from(value);
+  let low = 0;
+  let high = characters.length;
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    const candidate = fromEnd ? characters.slice(characters.length - middle).join("") : characters.slice(0, middle).join("");
+    if (utf8Length(candidate) <= maxBytes) low = middle;
+    else high = middle - 1;
+  }
+  const clipped = fromEnd ? characters.slice(characters.length - low).join("") : characters.slice(0, low).join("");
+  return fromEnd ? `…${clipped}` : `${clipped}…`;
+}
+
+function extractTaggedPrompt(source: string, tag: string): string {
+  const open = `<${tag}>`;
+  const close = `</${tag}>`;
+  const start = source.indexOf(open);
+  if (start < 0) return "";
+  const end = source.indexOf(close, start + open.length);
+  if (end < 0) return "";
+  return source.slice(start, end + close.length).trim();
+}
+
+/**
+ * Xiaohongshu has an unusually large output contract. On mobile browsers a
+ * single 40KB+ merged prompt can fail before the provider receives it. Keep
+ * the complete contract and identity anchors, then compact only optional
+ * context into a predictable UTF-8 byte budget.
+ */
+function compactXiaohongshuMessages(
+  messages: LLMMessage[],
+  character: { name: string; persona?: string; personality?: string },
+  userIdentity: { name: string; bio?: string; customSettings?: string } | null | undefined,
+  snapshotSummary: string,
+): LLMMessage[] {
+  const allText = messages
+    .map((message) => typeof message.content === "string"
+      ? message.content
+      : message.content.filter((part) => part.type === "text").map((part) => part.text).join("\n"))
+    .join("\n\n");
+  if (utf8Length(allText) <= XIAOHONGSHU_REQUEST_BUDGET_BYTES) return messages;
+
+  const contract = extractTaggedPrompt(allText, "checkphone_xiaohongshu_instruction");
+  const bilingual = extractTaggedPrompt(allText, "checkphone_bilingual_text_instruction");
+  const identity = [
+    `【手机主人】${character.name}`,
+    character.persona ? `【角色设定】${truncateUtf8(character.persona, 4_200)}` : "",
+    character.personality ? `【性格】${truncateUtf8(character.personality, 1_800)}` : "",
+    userIdentity?.name ? `【用户身份】${userIdentity.name}` : "",
+    userIdentity?.bio ? `【用户简介】${truncateUtf8(userIdentity.bio, 900)}` : "",
+    userIdentity?.customSettings ? `【用户补充设定】${truncateUtf8(userIdentity.customSettings, 900)}` : "",
+  ].filter(Boolean).join("\n");
+
+  const withoutContracts = allText
+    .replace(contract, "")
+    .replace(bilingual, "")
+    .replace(/data:[^\s;]+;base64,[A-Za-z0-9+/=]+/g, "[图片数据已省略]")
+    .trim();
+  const systemText = [
+    contract || "请生成查手机中的小红书页面，严格遵循下方字段契约。",
+    bilingual,
+    identity,
+  ].filter(Boolean).join("\n\n");
+  const snapshotText = snapshotSummary
+    ? `【上次小红书快照摘要】\n${truncateUtf8(snapshotSummary, 3_600)}`
+    : "";
+  const fixedUserText = [
+    snapshotText,
+    "【本次任务】生成完整的小红书首页、视频、我的笔记和消息。上下文为控制移动端请求体已压缩；数量、字段、评论及人物来源规则仍必须全部遵守。只输出契约要求的正文。",
+  ].filter(Boolean).join("\n\n");
+  const remaining = Math.max(2_000, XIAOHONGSHU_REQUEST_BUDGET_BYTES - utf8Length(systemText) - utf8Length(fixedUserText) - 600);
+  const headBudget = Math.floor(remaining * 0.35);
+  const tailBudget = remaining - headBudget;
+  const compactContext = utf8Length(withoutContracts) <= remaining
+    ? withoutContracts
+    : [
+        truncateUtf8(withoutContracts, headBudget),
+        truncateUtf8(withoutContracts, tailBudget, true),
+      ].filter(Boolean).join("\n…\n");
+
+  return [
+    { role: "system", content: systemText, _debugMeta: { marker: "checkphone_xiaohongshu_compact_contract" } },
+    {
+      role: "user",
+      content: [compactContext ? `【压缩后的相关上下文】\n${compactContext}` : "", fixedUserText].filter(Boolean).join("\n\n"),
+      _debugMeta: { marker: "checkphone_xiaohongshu_compact_context" },
+    },
+  ];
+}
+
 async function buildCheckPhoneAppMessages(
   characterId: string,
   appId: CheckPhoneAppId,
@@ -1281,6 +1380,9 @@ async function buildCheckPhoneAppMessages(
         ]),
       ].join("\n"),
     });
+  }
+  if (appId === "xiaohongshu" && batchAppIds.length === 1) {
+    return compactXiaohongshuMessages(messages, character, userIdentity, options?.snapshotSummary ?? "");
   }
   return messages;
 }
@@ -7147,6 +7249,7 @@ function parseXiaohongshuNoteFields(
     authorName: fields["作者"] || "",
     title: fields["标题"] || "",
     body: fields["正文"] || "",
+    ...(fields["画面描述"] ? { imageDescription: fields["画面描述"] } : {}),
     ...(fields["视频描述"] ? { videoDescription: fields["视频描述"] } : {}),
     coverIcon: fields["图标"] || "",
     tone: deriveXiaohongshuTone(index),
@@ -7312,6 +7415,8 @@ function normalizeXiaohongshuPayload(payload: unknown, characterName = ""): Chec
     const authorName = typeof note.authorName === "string" ? note.authorName.trim() : "";
     const title = typeof note.title === "string" ? note.title.trim() : "";
     const body = typeof note.body === "string" ? note.body.trim() : "";
+    const imageDescription =
+      typeof note.imageDescription === "string" ? note.imageDescription.trim() : "";
     const videoDescription =
       typeof note.videoDescription === "string" ? note.videoDescription.trim() : "";
     const coverIcon = typeof note.coverIcon === "string" ? note.coverIcon.trim() : "";
@@ -7349,6 +7454,7 @@ function normalizeXiaohongshuPayload(payload: unknown, characterName = ""): Chec
       authorName,
       title,
       body,
+      ...(imageDescription ? { imageDescription } : {}),
       ...(videoDescription ? { videoDescription } : {}),
       coverIcon,
       tone: normalizedTone,
@@ -7515,6 +7621,7 @@ function parseWeiboPostFields(
     authorName: fields["作者"] || "",
     authorBadge: fields["身份"] || "",
     body: fields["正文"] || "",
+    ...(fields["配图描述"] ? { mediaDescription: fields["配图描述"] } : {}),
     mediaIcon: fields["图标"] || "",
     tone: deriveWeiboTone(index),
     repostCount: parseBlockInteger(fields["转发"]),
@@ -7618,6 +7725,7 @@ function normalizeWeiboPayload(payload: unknown, characterName?: string): CheckP
     const authorName = typeof item.authorName === "string" ? normalizeWeiboName(item.authorName) : "";
     const authorBadge = typeof item.authorBadge === "string" ? item.authorBadge.trim() : "";
     const body = typeof item.body === "string" ? item.body.trim() : "";
+    const mediaDescription = typeof item.mediaDescription === "string" ? item.mediaDescription.trim() : "";
     const mediaIcon = typeof item.mediaIcon === "string" ? item.mediaIcon.trim() : "";
     const tone =
       item.tone === "ivory" || item.tone === "mist" || item.tone === "graphite" || item.tone === "blush"
@@ -7646,6 +7754,7 @@ function normalizeWeiboPayload(payload: unknown, characterName?: string): CheckP
       authorName,
       authorBadge,
       body,
+      ...(mediaDescription ? { mediaDescription } : {}),
       mediaIcon,
       tone,
       repostCount: Math.max(0, Math.round(repostCount)),
@@ -8000,7 +8109,7 @@ export async function generateCheckPhoneXiaohongshu(
       lastRefreshAt: previousUpdatedAt ?? "",
     });
     const characterName = loadCharacters().find((item) => item.id === characterId)?.name;
-    const rawOutput = await sendLLMRequest(
+    const rawOutput = await sendLLMRequestPreferStream(
       apiConfig,
       preset,
       messages,

@@ -990,10 +990,14 @@ export async function sendLLMRequest(
     publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
     const requestBodyJson = JSON.stringify(request.body);
     const requestBodySize = requestBodyJson.length;
-    const requestTokenEstimate = Math.ceil(requestBodySize / 3);
+    const requestBodyBytes = new TextEncoder().encode(requestBodyJson).byteLength;
+    const requestTokenEstimate = Math.ceil(requestBodyBytes / 3);
     const messageSizes = request.messagesForLog.map((message) => (
         typeof message.content === "string" ? message.content.length : JSON.stringify(message.content).length
     ));
+    const messageByteSizes = request.messagesForLog.map((message) => new TextEncoder().encode(
+        typeof message.content === "string" ? message.content : JSON.stringify(message.content),
+    ).byteLength);
     const largestMessage = messageSizes.reduce(
         (largest, size, index) => (size > largest.size ? { index, size, role: request.messagesForLog[index]?.role ?? "" } : largest),
         { index: -1, size: 0, role: "" },
@@ -1004,10 +1008,12 @@ export async function sendLLMRequest(
         appId: options?.appId ?? "chat",
         messageCount: request.messagesForLog.length,
         bodySize: requestBodySize,
+        bodyBytes: requestBodyBytes,
         bodyTokenEstimate: requestTokenEstimate,
         largestMessageIndex: largestMessage.index,
         largestMessageRole: largestMessage.role,
         largestMessageSize: largestMessage.size,
+        largestMessageBytes: largestMessage.index >= 0 ? messageByteSizes[largestMessage.index] ?? 0 : 0,
     };
 
     console.log("[ChatEngine] Message roles:", request.messagesForLog.map((m, i) => `${i}:${m.role}`).join(" → "));
@@ -1092,7 +1098,7 @@ export async function sendLLMRequest(
         if (error instanceof ChatEngineError) throw error;
         const detail = error instanceof Error ? error.message : String(error);
         throw new ChatEngineError(
-            `Network Error connecting to AI Provider: ${detail}\n请求诊断：provider=${requestDebugInfo.provider}, model=${requestDebugInfo.model}, app=${requestDebugInfo.appId}, messages=${requestDebugInfo.messageCount}, bodySize=${requestDebugInfo.bodySize}, estimatedTokens=${requestDebugInfo.bodyTokenEstimate}, largestMessage=${requestDebugInfo.largestMessageSize}, largestRole=${requestDebugInfo.largestMessageRole}, largestIndex=${requestDebugInfo.largestMessageIndex}`,
+            `Network Error connecting to AI Provider: ${detail}\n请求诊断：provider=${requestDebugInfo.provider}, model=${requestDebugInfo.model}, app=${requestDebugInfo.appId}, messages=${requestDebugInfo.messageCount}, bodySize=${requestDebugInfo.bodySize}, bodyBytes=${requestDebugInfo.bodyBytes}, estimatedTokens=${requestDebugInfo.bodyTokenEstimate}, largestMessage=${requestDebugInfo.largestMessageSize}, largestMessageBytes=${requestDebugInfo.largestMessageBytes}, largestRole=${requestDebugInfo.largestMessageRole}, largestIndex=${requestDebugInfo.largestMessageIndex}`,
         );
     } finally {
         clearTimeout(llmTimeout);

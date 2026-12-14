@@ -5,6 +5,7 @@ import { useCheckPhoneRefresh } from "@/lib/checkphone-refresh-tracker";
 import { ChevronLeft, PlaySquare, User, RotateCcw, Eraser } from "lucide-react";
 import { CheckPhoneBilingualText } from "@/components/checkphone/checkphone-bilingual-text";
 import { CheckPhoneDebugErrorCard } from "@/components/checkphone/checkphone-debug-error-card";
+import { CheckPhoneImageCover, useCheckPhoneImageAutomation } from "@/components/checkphone/checkphone-image-cover";
 import { ConfirmDialog } from "@/components/ui";
 import type { Character } from "@/lib/character-types";
 import type {
@@ -102,6 +103,8 @@ export function CheckPhoneBilibiliPage({ character, onBack }: CheckPhoneBilibili
   const [debugParseError, setDebugParseError] = useState<string | null>(null);
   const [debugNormalizeError, setDebugNormalizeError] = useState<string | null>(null);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
+
+  useCheckPhoneImageAutomation(snapshot, setSnapshot);
 
   useEffect(() => {
     let cancelled = false;
@@ -272,7 +275,9 @@ export function CheckPhoneBilibiliPage({ character, onBack }: CheckPhoneBilibili
             <div className="cp-bilibili-list" style={{ gap: 0, padding: "0 12px" }}>
               {currentEntries.map((entry) => (
                 <button key={entry.id} type="button" className="cp-bilibili-card" onClick={() => setSelectedEntryId(entry.id)} style={{ flexDirection: "row", padding: "12px 0", borderBottom: "1px solid #f0f0f0", borderRadius: 0, boxShadow: "none", background: "transparent", alignItems: "flex-start" }}>
-                  <div
+                  <CheckPhoneImageCover
+                    image={entry}
+                    alt={entry.visualDescription || entry.title}
                     className="cp-bilibili-card-icon"
                     style={{
                       width: "140px",
@@ -285,12 +290,14 @@ export function CheckPhoneBilibiliPage({ character, onBack }: CheckPhoneBilibili
                       overflow: "hidden",
                       boxShadow: "inset 0 1px 0 rgba(255,255,255,0.08), inset 0 -14px 24px rgba(0,0,0,0.18)",
                     }}
+                    overlay={(
+                      <div style={{ position: "absolute", zIndex: 3, bottom: "4px", right: "4px", background: "rgba(0,0,0,0.5)", color: "#fff", fontSize: "calc(10px*var(--app-text-scale,1))", padding: "2px 4px", borderRadius: "4px" }}>
+                        {entry.durationLabel || "00:00"}
+                      </div>
+                    )}
                   >
                     {entry.icon}
-                    <div style={{ position: "absolute", bottom: "4px", right: "4px", background: "rgba(0,0,0,0.5)", color: "#fff", fontSize: "calc(10px*var(--app-text-scale,1))", padding: "2px 4px", borderRadius: "4px" }}>
-                       {entry.durationLabel || "00:00"}
-                    </div>
-                  </div>
+                  </CheckPhoneImageCover>
                   <div className="cp-bilibili-card-main" style={{ justifyContent: "space-between", height: "80px", marginLeft: "12px" }}>
                     <h4 style={{ margin: 0, fontSize: "calc(14px*var(--app-text-scale,1))", fontWeight: 400, color: "#333", display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden", lineHeight: "1.4" }}><CheckPhoneBilingualText text={entry.title} tone="bilibili" /></h4>
                     <div className="cp-bilibili-card-meta" style={{ display: "flex", flexDirection: "column", gap: "4px", color: "#999", fontSize: "calc(12px*var(--app-text-scale,1))", marginTop: "auto" }}>
@@ -316,25 +323,33 @@ export function CheckPhoneBilibiliPage({ character, onBack }: CheckPhoneBilibili
         {payload && activeEntry && (
           <div className="cp-scroll-guard" style={{ position: "absolute", inset: 0, zIndex: 20, background: "#fff", display: "flex", flexDirection: "column", overflowY: "auto" }}>
             <div style={{ paddingTop: "var(--cp-appbar-safe-top)", background: "#000" }}>
-              <div style={{ position: "relative", width: "100%", aspectRatio: "16/9", background: "linear-gradient(135deg, #252a31 0%, #0d0f14 100%)", display: "flex", alignItems: "center", justifyContent: "center", padding: "30px 42px", color: "rgba(255,255,255,0.78)", fontSize: "calc(15px*var(--app-text-scale,1))", fontStyle: "italic", lineHeight: 1.65, textAlign: "center" }}>
+              <CheckPhoneImageCover
+                image={activeEntry}
+                alt={activeEntry.visualDescription || activeEntry.title}
+                style={{ position: "relative", width: "100%", aspectRatio: "16/9", background: "linear-gradient(135deg, #252a31 0%, #0d0f14 100%)", display: "flex", alignItems: "center", justifyContent: "center", padding: "30px 42px", color: "rgba(255,255,255,0.78)", fontSize: "calc(15px*var(--app-text-scale,1))", fontStyle: "italic", lineHeight: 1.65, textAlign: "center" }}
+                overlay={(
+                  <>
+                    <button type="button" onClick={() => setSelectedEntryId(null)} style={{ position: "absolute", zIndex: 3, top: "12px", left: "12px", background: "rgba(0,0,0,0.4)", width: "32px", height: "32px", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", border: "none" }}>
+                      <ChevronLeft size={24} />
+                    </button>
+                    <div style={{ position: "absolute", zIndex: 3, bottom: "8px", right: "8px", background: "rgba(0,0,0,0.6)", color: "#fff", padding: "2px 6px", fontSize: "calc(11px*var(--app-text-scale,1))", borderRadius: "4px" }}>{activeEntry.durationLabel}</div>
+                    {"progressLabel" in activeEntry ? (
+                      <div style={{ position: "absolute", zIndex: 3, left: 0, right: 0, bottom: 0, height: "3px", background: "rgba(255,255,255,0.32)" }} aria-hidden="true">
+                        <div
+                          style={{
+                            width: `${calculateBilibiliProgress(activeEntry.progressLabel, activeEntry.durationLabel)}%`,
+                            height: "100%",
+                            background: "rgba(251, 114, 153, 0.58)",
+                            borderRadius: "0 999px 999px 0",
+                          }}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                )}
+              >
                 <div style={{ maxWidth: "82%" }}><CheckPhoneBilingualText text={activeEntry.visualDescription} tone="light" /></div>
-                <button type="button" onClick={() => setSelectedEntryId(null)} style={{ position: "absolute", top: "12px", left: "12px", background: "rgba(0,0,0,0.4)", width: "32px", height: "32px", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", border: "none" }}>
-                  <ChevronLeft size={24} />
-                </button>
-                <div style={{ position: "absolute", bottom: "8px", right: "8px", background: "rgba(0,0,0,0.6)", color: "#fff", padding: "2px 6px", fontSize: "calc(11px*var(--app-text-scale,1))", borderRadius: "4px" }}>{activeEntry.durationLabel}</div>
-                {"progressLabel" in activeEntry ? (
-                  <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: "3px", background: "rgba(255,255,255,0.32)" }} aria-hidden="true">
-                    <div
-                      style={{
-                        width: `${calculateBilibiliProgress(activeEntry.progressLabel, activeEntry.durationLabel)}%`,
-                        height: "100%",
-                        background: "rgba(251, 114, 153, 0.58)",
-                        borderRadius: "0 999px 999px 0",
-                      }}
-                    />
-                  </div>
-                ) : null}
-              </div>
+              </CheckPhoneImageCover>
             </div>
 
             <div style={{ padding: "16px" }}>

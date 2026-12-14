@@ -44,6 +44,19 @@ export type CheckPhoneSnapshot<AppPayload = unknown> = {
   payload: AppPayload;
 };
 
+/**
+ * Locally-generated image metadata shared by the visual Check Phone apps.
+ * The LLM never needs to return these fields: they are added in the browser
+ * after the textual snapshot has been saved.
+ */
+export type CheckPhoneImageFields = {
+  imageMediaRef?: string;
+  imageGenerationPrompt?: string;
+  imageGenerationUsedReference?: boolean;
+  imageGenerationStatus?: "pending" | "generated" | "failed";
+  imageGenerationError?: string;
+};
+
 export type CheckPhoneNoteCard = {
   id: string;
   title: string;
@@ -124,7 +137,7 @@ export type CheckPhonePhotoAlbum = {
   moodLabel: string;
 };
 
-export type CheckPhonePhotoItem = {
+export type CheckPhonePhotoItem = CheckPhoneImageFields & {
   id: string;
   albumId: string;
   title: string;
@@ -445,7 +458,7 @@ export type CheckPhoneSteamPayload = {
   library: CheckPhoneSteamLibraryGame[];
 };
 
-export type CheckPhoneBilibiliHistoryVideo = {
+export type CheckPhoneBilibiliHistoryVideo = CheckPhoneImageFields & {
   id: string;
   title: string;
   upName: string;
@@ -459,7 +472,7 @@ export type CheckPhoneBilibiliHistoryVideo = {
   feeling: string;
 };
 
-export type CheckPhoneBilibiliFavoriteVideo = {
+export type CheckPhoneBilibiliFavoriteVideo = CheckPhoneImageFields & {
   id: string;
   title: string;
   upName: string;
@@ -486,7 +499,7 @@ export type CheckPhoneYoutubeProfile = {
   lastActiveAt: string;
 };
 
-export type CheckPhoneYoutubeHistoryVideo = {
+export type CheckPhoneYoutubeHistoryVideo = CheckPhoneImageFields & {
   id: string;
   title: string;
   channelName: string;
@@ -499,7 +512,7 @@ export type CheckPhoneYoutubeHistoryVideo = {
   feeling: string;
 };
 
-export type CheckPhoneYoutubeWatchLaterVideo = {
+export type CheckPhoneYoutubeWatchLaterVideo = CheckPhoneImageFields & {
   id: string;
   title: string;
   channelName: string;
@@ -511,7 +524,7 @@ export type CheckPhoneYoutubeWatchLaterVideo = {
   feeling: string;
 };
 
-export type CheckPhoneYoutubeLikedVideo = {
+export type CheckPhoneYoutubeLikedVideo = CheckPhoneImageFields & {
   id: string;
   title: string;
   channelName: string;
@@ -623,7 +636,7 @@ export type CheckPhoneDouyinComment = {
   replyToCommentId?: string;
 };
 
-export type CheckPhoneDouyinVideo = {
+export type CheckPhoneDouyinVideo = CheckPhoneImageFields & {
   id: string;
   authorName?: string;
   title: string;
@@ -666,7 +679,7 @@ export type CheckPhoneInstagramComment = {
   likeCount?: number;
 };
 
-export type CheckPhoneInstagramPost = {
+export type CheckPhoneInstagramPost = CheckPhoneImageFields & {
   id: string;
   coverIcon: string;
   imageDescription?: string;
@@ -712,7 +725,7 @@ export type CheckPhoneXProfile = {
   followerCount: number;
 };
 
-export type CheckPhoneXPost = {
+export type CheckPhoneXPost = CheckPhoneImageFields & {
   id: string;
   body: string;
   mediaDescription?: string;
@@ -724,7 +737,7 @@ export type CheckPhoneXPost = {
   note: string;
 };
 
-export type CheckPhoneXReply = {
+export type CheckPhoneXReply = CheckPhoneImageFields & {
   id: string;
   targetName: string;
   targetSnippet: string;
@@ -737,7 +750,7 @@ export type CheckPhoneXReply = {
   note: string;
 };
 
-export type CheckPhoneXMedia = {
+export type CheckPhoneXMedia = CheckPhoneImageFields & {
   id: string;
   body: string;
   mediaDescription: string;
@@ -749,7 +762,7 @@ export type CheckPhoneXMedia = {
   note: string;
 };
 
-export type CheckPhoneXLike = {
+export type CheckPhoneXLike = CheckPhoneImageFields & {
   id: string;
   authorName: string;
   authorHandle: string;
@@ -854,11 +867,12 @@ export type CheckPhoneXiaohongshuComment = {
   replyToCommentId?: string;
 };
 
-export type CheckPhoneXiaohongshuNote = {
+export type CheckPhoneXiaohongshuNote = CheckPhoneImageFields & {
   id: string;
   authorName: string;
   title: string;
   body: string;
+  imageDescription?: string;
   videoDescription?: string;
   coverIcon: string;
   tone: CheckPhoneXiaohongshuTone;
@@ -926,11 +940,12 @@ export type CheckPhoneWeiboComment = {
   replyToCommentId?: string;
 };
 
-export type CheckPhoneWeiboPost = {
+export type CheckPhoneWeiboPost = CheckPhoneImageFields & {
   id: string;
   authorName: string;
   authorBadge: string;
   body: string;
+  mediaDescription?: string;
   mediaIcon: string;
   tone: CheckPhoneWeiboTone;
   repostCount: number;
