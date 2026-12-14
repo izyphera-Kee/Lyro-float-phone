@@ -1,6 +1,9 @@
 import { loadCharacters } from "./character-storage";
 import { normalizeBilingualTextInput, splitBilingualText } from "./bilingual-text";
-import { previewMessagesForApi, sendLLMRequest, sendLLMRequestPreferStream } from "./chat-engine";
+// Check-phone generations can take long enough for mobile browsers to drop an
+// idle non-streaming request. Prefer SSE for every phone app; the shared helper
+// automatically falls back to one ordinary request when streaming is unavailable.
+import { previewMessagesForApi, sendLLMRequestPreferStream as sendLLMRequest } from "./chat-engine";
 import { getChatMessagePreview, loadChatMessages, loadChatSessions, type ChatMessage, type ChatSession } from "./chat-storage";
 import { loadChatScope } from "./chat-scope-storage";
 import {
@@ -8112,7 +8115,7 @@ export async function generateCheckPhoneXiaohongshu(
       lastRefreshAt: previousUpdatedAt ?? "",
     });
     const characterName = loadCharacters().find((item) => item.id === characterId)?.name;
-    const rawOutput = await sendLLMRequestPreferStream(
+    const rawOutput = await sendLLMRequest(
       apiConfig,
       preset,
       messages,
