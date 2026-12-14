@@ -62,7 +62,7 @@ export function CheckPhoneImageCover({
       style={style}
     >
       {ready ? (
-        <ShownImage mediaRef={image.imageMediaRef} className="cp-checkphone-generated-image" alt={alt} />
+        <ShownImage mediaRef={image.imageMediaRef} className="cp-checkphone-generated-image" alt={alt} loading="eager" />
       ) : children}
       {overlay}
       {!ready && image.imageGenerationStatus === "pending" ? (

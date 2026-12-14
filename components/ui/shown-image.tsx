@@ -3,8 +3,7 @@
 import { useEffect, useState } from "react";
 import { loadMediaObjectUrl } from "@/lib/media-cache-storage";
 import { useImageRestoreRevision } from "./use-image-restore-revision";
-
-export function ShownImage({ mediaRef, file, className, alt = "参考图片" }: { mediaRef?: string; file?: File; className?: string; alt?: string }) {
+export function ShownImage({ mediaRef, file, className, alt = "参考图片", loading = "lazy" }: { mediaRef?: string; file?: File; className?: string; alt?: string; loading?: "eager" | "lazy" }) {
   const [image, setImage] = useState<{ source: string | File; url: string }>();
   const source = file ?? mediaRef;
   const restoreRevision = useImageRestoreRevision();
@@ -21,5 +20,5 @@ export function ShownImage({ mediaRef, file, className, alt = "参考图片" }: 
     return () => { current = false; if (objectUrl) URL.revokeObjectURL(objectUrl); };
   }, [source, restoreRevision]);
   if (!source) return null;
-  return image?.source === source ? <img className={className} src={image.url} alt={alt} draggable={false} loading="lazy" decoding="async" /> : null;
+  return image?.source === source ? <img className={className} src={image.url} alt={alt} draggable={false} loading={loading} decoding="async" /> : null;
 }
