@@ -119,6 +119,7 @@ import { getQuotePreview } from "@/lib/chat-quote-preview";
 import {
     createOrGetStorySession,
     hydrateStoryStorage,
+    loadStoryMessages,
     loadStorySessionsForOwner,
     replaceStoryMessages,
     saveStoryLaunchTarget,
@@ -334,6 +335,72 @@ const CHAT_THEATER_MODE_PREFIX = "chat-theater-mode:";
 const GENERATING_LOCK_TTL_MS = 5 * 60 * 1000;
 const OFFLINE_INITIAL_LOAD = 10;
 const OFFLINE_LOAD_MORE_COUNT = 10;
+const CHAT_STORY_CONTEXT_MESSAGE_LIMIT = 10;
+const CHAT_STORY_CONTEXT_CHAR_LIMIT = 7200;
+const STORY_ACTIVE_PAGE_MAP_KEY = "story-active-page-map-v1";
+
+function plainChatStoryContextText(value: string, excludedTags: string): string {
+    const tags = [...new Set([
+        ...excludedTags.split(","),
+        "think", "thinking", "story_theater", "script", "style",
+    ].map((tag) => tag.trim().toLowerCase()).filter(Boolean))];
+    let next = value;
+    tags.forEach((tag) => {
+        const safeTag = tag.replace(/[^a-z0-9_-]/g, "");
+        if (!safeTag) return;
+        next = next.replace(new RegExp(`<${safeTag}\\b[^>]*>[\\s\\S]*?<\\/${safeTag}>`, "gi"), " ");
+    });
+    return next
+        .replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/gi, " ").replace(/&amp;/gi, "&")
+        .replace(/&lt;/gi, "<").replace(/&gt;/gi, ">")
+        .replace(/&quot;/gi, '"').replace(/&#39;/gi, "'")
+        .replace(/\s+/g, " ").trim();
+}
+
+function loadStoryActivePageMapForChat(): Record<string, string> {
+    try {
+        const parsed = JSON.parse(kvGet(STORY_ACTIVE_PAGE_MAP_KEY) || "{}");
+        return parsed && typeof parsed === "object" ? parsed as Record<string, string> : {};
+    } catch { return {}; }
+}
+
+async function injectActiveStoryContextIntoChat(session: ChatSession, history: ChatMessage[]): Promise<ChatMessage[]> {
+    await hydrateStoryStorage();
+    const ownerType = session.isGroup ? "group" : "single";
+    const ownerId = session.isGroup ? session.id : session.contactId;
+    const sessions = loadStorySessionsForOwner(ownerType, ownerId);
+    if (!sessions.length) return history;
+    const rememberedId = loadStoryActivePageMapForChat()[`${ownerType}:${ownerId}`];
+    const storySession = sessions.find((item) => item.id === rememberedId)
+        || [...sessions].sort((a, b) => (b.lastMessageAt || b.updatedAt || "").localeCompare(a.lastMessageAt || a.updatedAt || ""))[0];
+    if (!storySession?.settings?.floatingPhoneInContext || storySession.independentStory) return history;
+
+    const storyMessages = loadStoryMessages(storySession.id).filter((message) => ["user", "assistant", "system"].includes(message.role));
+    const recentLines = storyMessages.slice(-CHAT_STORY_CONTEXT_MESSAGE_LIMIT).map((message) => {
+        const role = message.contextRole || message.role;
+        const label = role === "assistant" ? "剧情角色" : role === "user" ? "用户" : "剧情记录";
+        const text = plainChatStoryContextText(message.rawContent || message.renderedContent || "", storySession.contextExcludedTags || "");
+        return text ? `${label}：${text}` : "";
+    }).filter(Boolean);
+    if (!recentLines.length) return history;
+    const latestSummary = [...storyMessages].reverse().find((message) => message.role === "assistant" && message.storySummary?.trim())?.storySummary?.trim();
+    const summary = latestSummary ? plainChatStoryContextText(latestSummary, storySession.contextExcludedTags || "").slice(0, 1400) : "";
+    let recent = recentLines.join("\n");
+    if (recent.length > CHAT_STORY_CONTEXT_CHAR_LIMIT) recent = `…（更早内容已省略）\n${recent.slice(-CHAT_STORY_CONTEXT_CHAR_LIMIT)}`;
+    const content = [
+        "# 当前剧情上下文（来自该聊天对象最近使用的剧情分线）",
+        "以下是已经发生的事实。本轮聊天必须承接其中的人物关系、地点、时间、动作与情绪，不能把已发生的情节当成未知信息。继续用自然聊天消息回复，不要照抄或复述这段上下文。",
+        summary ? `剧情摘要：${summary}` : "", "最近剧情：", recent,
+    ].filter(Boolean).join("\n");
+    const contextMessage: ChatMessage = { id: `_story_context_${Date.now()}`, sessionId: session.id, role: "system", content, status: "sent", createdAt: new Date().toISOString() };
+    let insertAt = history.length;
+    for (let index = history.length - 1; index >= 0; index -= 1) {
+        if (history[index].role === "user") { insertAt = index; break; }
+    }
+    return [...history.slice(0, insertAt), contextMessage, ...history.slice(insertAt)];
+}
 
 type PendingNativeToolCall = {
     id: string;
@@ -3573,6 +3640,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     createdAt: new Date().toISOString(),
                 }];
             }
+            generationHistory = await injectActiveStoryContextIntoChat(session, generationHistory);
             if (session.isGroup) {
                 let roundReasoning: string | undefined;
                 const results = await generateGroupChatCompletion(
@@ -3936,6 +4004,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     createdAt: new Date().toISOString(),
                 }];
             }
+            latestMessages = await injectActiveStoryContextIntoChat(session, latestMessages);
             if (session.isGroup) {
                 const streamedImageReplacementTasks: Promise<unknown>[] = [];
                 // 每轮 LLM 调用的思维链：中间轮挂到该轮首条气泡，最终轮传给 processGroupParts
