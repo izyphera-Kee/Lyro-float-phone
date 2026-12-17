@@ -1867,6 +1867,17 @@ export function nativeChatToolCallToTextCall(call: LlmToolCall, bundle: NativeCh
  * Shared prompt builder — used by both generateChatCompletion and previewPromptPayload.
  * Single source of truth for chat prompt assembly.
  */
+/** Explicit active-story context is request metadata, not budgeted chat history. */
+export function splitActiveStoryContext(history: ChatMessage[]): { history: ChatMessage[]; context: LLMMessage[] } {
+    const isStoryContext = (message: ChatMessage) => message.role === "system"
+        && (message.id.startsWith("_story_context_") || message.id.startsWith("story-context-"));
+    return {
+        history: history.filter(message => !isStoryContext(message)),
+        context: history.filter(isStoryContext).filter(message => message.content.trim())
+            .slice(-1).map(message => ({ role: "system", content: message.content })),
+    };
+}
+
 export async function buildChatPromptMessages(
     session: ChatSession,
     history: ChatMessage[],
@@ -1945,6 +1956,7 @@ export async function buildChatPromptMessages(
         ]
         : history;
 
+    const activeStory = splitActiveStoryContext(historyForPrompt);
     const now = new Date();
     const promptTimeContext = buildCharacterTimeContext(character.timeZone, now);
     const promptTimestampOptions = getPromptTimestampOptionsForTimeContext(promptTimeContext);
@@ -1965,7 +1977,7 @@ export async function buildChatPromptMessages(
     });
     const { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(character.id, resolvedAppId, {
         timeline,
-        history: historyForPrompt,
+        history: activeStory.history,
         includeDirectChatEntries: isOfflineMode,
         includeNativeToolHistory: usesNativeActions,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
@@ -2127,6 +2139,9 @@ export async function buildChatPromptMessages(
     if (!isOfflineMode && effectiveAppTags?.includes("video")) {
         llmMessages.push({ role: "system", content: videoCallActionInstruction(session.videoCallActions === true) });
     }
+    // Append after preset assembly: history markers and short-term budgets must
+    // not silently remove the story the user explicitly enabled for this chat.
+    llmMessages.push(...activeStory.context);
     appendEmptyGenerateGuardMessage(llmMessages, config, historyForPrompt);
 
     return { llmMessages, character, config, preset, regexes, userIdentity, toolsEnabled, coverRequest };
