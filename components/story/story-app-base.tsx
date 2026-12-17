@@ -271,6 +271,103 @@ function getStoryPreview(messages: StoryMessage[]): string {
   const text = source.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   return text.slice(0, 60) || "继续上次的场景。";
 }
+const FLOATING_STORY_CONTEXT_MESSAGE_LIMIT = 10;
+const FLOATING_STORY_CONTEXT_CHAR_LIMIT = 7200;
+
+function stripFloatingStoryContextBlocks(value: string, excludedTags: string[]): string {
+  const tags = [...new Set([
+    ...excludedTags,
+    "think",
+    "thinking",
+    "story_theater",
+    "script",
+    "style",
+  ].map((tag) => tag.trim().toLowerCase()).filter(Boolean))];
+  let next = value;
+  tags.forEach((tag) => {
+    const safeTag = tag.replace(/[^a-z0-9_-]/g, "");
+    if (!safeTag) return;
+    next = next.replace(new RegExp(`<${safeTag}\\b[^>]*>[\\s\\S]*?<\\/${safeTag}>`, "gi"), " ");
+  });
+  return next;
+}
+
+function plainFloatingStoryContextText(value: string, excludedTags: string[]): string {
+  return stripFloatingStoryContextBlocks(value, excludedTags)
+    .replace(/<summary\b[^>]*>[\s\S]*?<\/summary>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function buildFloatingStoryChatContext(messages: StoryMessage[], excludedTags: string[] = []): string {
+  const usable = messages
+    .filter((message) => message.role === "user" || message.role === "assistant" || message.role === "system")
+    .slice(-FLOATING_STORY_CONTEXT_MESSAGE_LIMIT);
+
+  const recentLines = usable.map((message) => {
+    const effectiveRole = message.contextRole || message.role;
+    const label = effectiveRole === "assistant"
+      ? "剧情角色"
+      : effectiveRole === "user"
+        ? "用户"
+        : "剧情记录";
+    const source = message.rawContent || message.renderedContent || "";
+    const text = plainFloatingStoryContextText(source, excludedTags);
+    return text ? `${label}：${text}` : "";
+  }).filter(Boolean);
+
+  if (!recentLines.length) return "";
+
+  const latestSummary = [...messages].reverse()
+    .find((message) => message.role === "assistant" && message.storySummary?.trim())
+    ?.storySummary?.trim();
+  const summary = latestSummary
+    ? plainFloatingStoryContextText(latestSummary, excludedTags).slice(0, 1400)
+    : "";
+  let recent = recentLines.join("\n");
+  if (recent.length > FLOATING_STORY_CONTEXT_CHAR_LIMIT) {
+    recent = `…（更早内容已省略）\n${recent.slice(-FLOATING_STORY_CONTEXT_CHAR_LIMIT)}`;
+  }
+
+  return [
+    "# 当前剧情上下文（来自用户正在阅读的剧情会话）",
+    "以下是已经发生的事实。本轮小手机回复必须承接其中的人物关系、地点、时间、动作与情绪，不能把已发生情节当成未知信息。请继续用自然聊天消息回复，不要照抄或复述这段上下文。",
+    summary ? `剧情摘要：${summary}` : "",
+    "最近剧情：",
+    recent,
+  ].filter(Boolean).join("\n");
+}
+
+function injectFloatingStoryChatContext(
+  history: ChatMessage[],
+  sessionId: string,
+  content: string,
+): ChatMessage[] {
+  if (!content.trim()) return history;
+  const contextMessage: ChatMessage = {
+    id: `story-context-${Date.now()}`,
+    sessionId,
+    role: "system",
+    content,
+    status: "sent",
+    createdAt: new Date().toISOString(),
+  };
+  let insertAt = history.length;
+  for (let index = history.length - 1; index >= 0; index -= 1) {
+    if (history[index].role === "user") {
+      insertAt = index;
+      break;
+    }
+  }
+  return [...history.slice(0, insertAt), contextMessage, ...history.slice(insertAt)];
+}
 
 function resizeStoryComposerTextarea(el: HTMLTextAreaElement) {
   el.style.height = "auto";
@@ -1914,9 +2011,17 @@ export function StoryApp({ onClose }: StoryAppProps) {
     const characterId = activeCharacterId;
     const characterName = currentCharacter?.name || "角色";
     const history = loadChatMessages(chatSession.id);
+    const storySession = loadStorySessions().find((item) => item.id === storySessionId);
+    const storyContext = storySession?.settings?.floatingPhoneInContext && !storySession.independentStory
+      ? buildFloatingStoryChatContext(
+          loadStoryMessages(storySessionId),
+          storySession.contextExcludedTags || [],
+        )
+      : "";
+    const promptHistory = injectFloatingStoryChatContext(history, chatSession.id, storyContext);
     const replyLines: string[] = [];
     if (activeGroup) {
-      const results = await generateGroupChatCompletion(chatSession, history, undefined, { appTags: ["group_chat", "text"] });
+      const results = await generateGroupChatCompletion(chatSession, promptHistory, undefined, { appTags: ["group_chat", "text"] });
       if (!results.length) throw new Error("群聊没有返回可显示的聊天内容");
       results.forEach((result) => {
         const parsed = parseAIResponse(result.responseText, []);
@@ -1937,7 +2042,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
         });
       });
     } else {
-      const completion = await generateChatCompletion(chatSession, history, { appTags: ["chat", "text"], appId: "chat" });
+      const completion = await generateChatCompletion(chatSession, promptHistory, { appTags: ["chat", "text"], appId: "chat" });
       const rawReply = flattenCompletionResult(completion).trim();
       if (!rawReply) throw new Error("角色没有返回可显示的聊天内容");
       const previousState = [...history].reverse().find((item) => item.stateValues?.length)?.stateValues || [];
