@@ -2015,7 +2015,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     const storyContext = storySession?.settings?.floatingPhoneInContext && !storySession.independentStory
       ? buildFloatingStoryChatContext(
           loadStoryMessages(storySessionId),
-          storySession.contextExcludedTags || [],
+          (storySession.contextExcludedTags || "").split(","),
         )
       : "";
     const promptHistory = injectFloatingStoryChatContext(history, chatSession.id, storyContext);
