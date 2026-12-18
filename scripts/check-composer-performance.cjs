@@ -27,6 +27,23 @@ async function main() {
   assert.equal(measurements,1);assert.equal(el.style.height,'120px');
   el.isConnected=false;scheduleTextareaResize(el,120);for(const fn of frames.values())fn();frames.clear();
   assert.equal(measurements,1,'leaving the page must not measure a detached input');
+  let writes=0, fieldHeight='20px', contentHeight=20;
+  const field={value:'a',clientWidth:200,clientHeight:20,isConnected:true,
+    style:{get height(){return fieldHeight;},set height(value){writes++;fieldHeight=value;}},
+    get scrollHeight(){return contentHeight;}};
+  const resize=()=>{scheduleTextareaResize(field,120);for(const fn of frames.values())fn();frames.clear();};
+  resize();writes=0;
+  for(let i=0;i<40;i++){field.value+='字';resize();}
+  assert.equal(writes,0,'same-line typing must not collapse and expand the textarea');
+  contentHeight=60;field.value+='\n下一行';resize();
+  assert.equal(fieldHeight,'60px','wrapped text must still grow');
+  contentHeight=170;field.value+='\n更多';resize();
+  assert.equal(fieldHeight,'120px');writes=0;
+  field.value+='继续';resize();assert.equal(writes,0,'typing at the cap must scroll without height writes');
+  field.value='短';contentHeight=20;resize();
+  assert.equal(fieldHeight,'20px','deletion must shrink the field');
+  writes=0;field.clientWidth=100;resize();
+  assert.ok(writes>0,'a changed width must remeasure even with unchanged text');
   const {StickerSearchSuggest}=require('../components/chat/sticker-search-suggest.tsx');
   const root=createRoot(document.getElementById('root')), ids=['character'];
   const draw=query=>root.render(React.createElement(StickerSearchSuggest,{query,characterIds:ids,onSend(){},onClose(){}}));
