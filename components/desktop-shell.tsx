@@ -907,7 +907,9 @@ function measureTextareaCaretRect(textarea: HTMLTextAreaElement): KeyboardTarget
 }
 
 function getKeyboardTargetRect(element: HTMLElement): KeyboardTargetRect {
-  if (element instanceof HTMLTextAreaElement) {
+  // These compact composers already scroll their text internally. Keep the
+  // whole field visible; mirroring the entire draft on every IME event is costly.
+  if (element instanceof HTMLTextAreaElement && !element.matches(".chat-input-textarea, .story-composer textarea")) {
     return measureTextareaCaretRect(element);
   }
 
