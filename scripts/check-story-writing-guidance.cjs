@@ -39,10 +39,12 @@ async function main() {
         await onTimelineRead?.();
         return [{ content: `角色${id}的近期事件` }];
       },
-      prepareShortTermContext: (_id, _app, { history, timeline }) => ({
+      prepareShortTermContext: (_id, _app, { history, timeline, tokenBudget, preserveLatestHistory }) => {
+        assert.equal(tokenBudget, 24000); assert.equal(preserveLatestHistory, true);
+        return ({
         recentBlocks: [{ tag: "recent_chat", content: timeline[0].content }],
         truncatedHistory: history, wbActivationContext: "", unifiedRecentItems: [],
-      }),
+      }); },
     },
     "./llm-prompt-assembler": { assemblePromptPayload: ({history}) => [{ role: "system", content: "原有角色与预设" },...history.map(message=>({role:message.role,content:message.content}))] },
     "./macro-engine": { MacroEngine: class {} },
@@ -78,6 +80,8 @@ async function main() {
   await engine.generateStoryCompletion("a", [], { participantIds: ["a", "b"], storyMemory: { inheritRecentMemory: false, startedAt } });
   assert.deepEqual(timelineReads.map(({ id, afterTimestamp }) => [id, afterTimestamp]), [["a", startedAt], ["b", startedAt]]);
   assert.ok(requests.at(-1).some(message => message.content.includes("角色b的近期事件")));
+  await engine.generateStoryCompletion("a", [{id:"plot",sessionId:"s",role:"assistant",rawContent:"正文",storySummary:"当前约定：粉红玫瑰，今晚九点。",createdAt:""}], options);
+  assert.ok(requests.at(-1).some(message => message.content.includes("当前约定：粉红玫瑰，今晚九点。")), "latest story state remains available alongside bounded history");
   const abort = new AbortController();
   onTimelineRead = () => abort.abort();
   const beforeAbort = requests.length;
