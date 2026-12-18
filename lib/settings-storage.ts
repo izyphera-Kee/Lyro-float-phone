@@ -17,7 +17,11 @@ import type {
     PromptOrderEntry,
 } from "./settings-types";
 import type { UserIdentity } from "@/components/settings/user-identity";
-import { createBuiltinPreset, BUILTIN_PRESET_VERSION } from "./builtin-preset";
+import {
+    createBuiltinPreset,
+    BUILTIN_PRESET_VERSION,
+    BUILTIN_SUPPLEMENTAL_PROMPT_IDS,
+} from "./builtin-preset";
 import { normalizeFaceCrop } from "./face-crop";
 import {
     NOVELAI_DEFAULT_MODEL,
@@ -178,6 +182,26 @@ function preserveCustomAppPresetPrompts(fresh: PresetConfig, previous: PresetCon
     };
 }
 
+function mergeMissingBuiltinSupplementalPrompts(preset: PresetConfig): PresetConfig {
+    if (!preset.builtIn) return preset;
+    const supplementalIds = new Set<string>(BUILTIN_SUPPLEMENTAL_PROMPT_IDS);
+    const existingPromptIds = new Set((preset.prompts ?? []).map(prompt => prompt.identifier));
+    const existingOrderIds = new Set((preset.prompt_order ?? []).map(entry => entry.identifier));
+    const missingPromptIds = new Set(Array.from(supplementalIds).filter(id => !existingPromptIds.has(id)));
+    const missingOrderIds = new Set(Array.from(supplementalIds).filter(id => !existingOrderIds.has(id)));
+    if (missingPromptIds.size === 0 && missingOrderIds.size === 0) return preset;
+
+    const factoryPreset = createBuiltinPreset();
+    const supplementalPrompts = (factoryPreset.prompts ?? []).filter(prompt => missingPromptIds.has(prompt.identifier));
+    const supplementalOrder = (factoryPreset.prompt_order ?? []).filter(entry => missingOrderIds.has(entry.identifier));
+    return {
+        ...preset,
+        prompts: [...(preset.prompts ?? []), ...supplementalPrompts],
+        prompt_order: [...(preset.prompt_order ?? []), ...supplementalOrder],
+        updatedAt: Date.now(),
+    };
+}
+
 
 // --- Presets ──────────────────────────────────────────
 
@@ -202,8 +226,14 @@ export function loadPresets(): PresetConfig[] {
             presets[idx] = fresh;
             savePresets(presets);
             shouldPersistCleanup = false;
-        } else if (shouldPersistCleanup) {
-            savePresets(presets);
+        } else {
+            const augmentedBuiltin = mergeMissingBuiltinSupplementalPrompts(existingBuiltin);
+            if (augmentedBuiltin !== existingBuiltin) {
+                const idx = presets.indexOf(existingBuiltin);
+                presets[idx] = augmentedBuiltin;
+                shouldPersistCleanup = true;
+            }
+            if (shouldPersistCleanup) savePresets(presets);
         }
 
         return presets;

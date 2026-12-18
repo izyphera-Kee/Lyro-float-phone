@@ -7,6 +7,10 @@ import { getCheckPhonePromptTags } from "./checkphone-config";
 
 export const BUILTIN_PRESET_ID = "builtin_default_v1";
 export const BUILTIN_PRESET_VERSION = 265; // 升版本会用出厂内容重写用户的内置预设副本（自定义会丢），非必要不升
+export const BUILTIN_SUPPLEMENTAL_PROMPT_IDS = [
+    "private_adult_checkphone",
+    "private_adult_diary",
+] as const;
 
 export function createBuiltinPreset(): PresetConfig {
     const now = Date.now();
@@ -75,6 +79,7 @@ export function createBuiltinPreset(): PresetConfig {
             { identifier: "group_chat_optional_actions", enabled: true },
             { identifier: "group_spectator_context", enabled: true },
             { identifier: "calendar_plan_generation", enabled: true },
+            { identifier: "private_adult_diary", enabled: true },
             { identifier: "diary_entry_generation", enabled: true },
             { identifier: "diary_notewall_generation", enabled: true },
             { identifier: "diary_notewall_reply", enabled: true },
@@ -85,6 +90,7 @@ export function createBuiltinPreset(): PresetConfig {
             { identifier: "xiaohongshu_mention_reply", enabled: true },
             { identifier: "adventure_react", enabled: true },
             { identifier: "add_friend_prompt", enabled: true },
+            { identifier: "private_adult_checkphone", enabled: true },
             { identifier: "checkphone_manifest", enabled: true },
             { identifier: "checkphone_chat", enabled: true },
             { identifier: "checkphone_phone", enabled: true },
@@ -1378,6 +1384,26 @@ export function createBuiltinPreset(): PresetConfig {
                 tags: ["calendar"],
             },
             {
+                identifier: "private_adult_diary",
+                name: "▸ 成人私密内容 · 日记",
+                role: "system",
+                content: [
+                    "<private_adult_diary_instruction>",
+                    "当{{char}}与{{user}}均为明确成年角色，且双方关系、记忆或近期事件使亲密生活与性内容自然相关时，日记可以直接、具体地记录这些内容。",
+                    "- 允许记录双方已经发生的性爱经历、身体感受、欲望、幻想、情趣用品、事后照顾、害羞或满足等真实私密想法，不要自动淡化成含糊的浪漫暗示。",
+                    "- 用词和露骨程度服从角色人设、用户偏好、关系阶段和已有记忆；适合直白表达的角色可以使用成人口语与明确身体词汇。",
+                    "- 已发生的内容必须有记忆或近期上下文依据；没有依据的愿望与设想要明确写成幻想、计划或猜测，不能伪造成共同经历。",
+                    "- 内容保持双方主体性与真实互动，不把任何一方写成缺少感受和意愿的道具。",
+                    "- 不要求每篇日记都涉及成人内容；主题与近期生活相关时自然出现，避免重复同一次经历或固定套路。",
+                    "- 所有相关人物必须是成年人；不得生成任何涉及未成年人的性内容。",
+                    "</private_adult_diary_instruction>",
+                ].join("\n"),
+                injection_position: 0,
+                injection_depth: 0,
+                enabled: true,
+                tags: ["diary", "entries"],
+            },
+            {
                 identifier: "diary_entry_generation",
                 name: "▸ 手记 · 日记生成",
                 role: "system",
@@ -1822,6 +1848,28 @@ export function createBuiltinPreset(): PresetConfig {
                 injection_depth: 0,
                 enabled: true,
                 tags: ["add_friend"],
+            },
+            {
+                identifier: "private_adult_checkphone",
+                name: "▸ 成人私密内容 · 查手机",
+                role: "system",
+                content: [
+                    "<private_adult_checkphone_instruction>",
+                    "当{{char}}与{{user}}均为明确成年角色，且双方关系、人设、记忆或近期事件使性与亲密生活自然相关时，手机痕迹可以直接呈现成人内容，不要刻意净化或回避。",
+                    "- 购物 APP：让最近浏览、收藏、购物车或订单中自然出现符合双方偏好和剧情的成人用品，例如情趣玩具、按摩棒、锁精环、润滑用品、束缚用品、情趣服饰与护理用品；商品详情写清类型、材质、尺寸、功能和使用场景，Inner Thoughts 写{{char}}与{{user}}相关的真实念头。成人商品应与普通购物混合，形成可信的个人购物痕迹。",
+                    "- 浏览器：允许出现成人用品评测、性爱知识、姿势与技巧、关系沟通、身体护理、论坛帖子等搜索和收藏；[情境]与[内心]应写清{{char}}为什么搜索、想和{{user}}尝试什么或正在回想什么。",
+                    "- 备忘录：允许记录私密经历、幻想、想尝试的玩法、用品清单、身体反应、事后感受和给自己的提醒，保持第一人称私人记录感。",
+                    "- Reddit、X 及其他社交痕迹：可以出现匿名经历帖、成人话题评论、收藏与点赞；公开账号是否直白应服从{{char}}的人设，必要时表现为小号、匿名社区或只有自己看得懂的痕迹。",
+                    "- 已发生的经历必须有记忆或近期上下文依据；没有依据的内容要写成幻想、搜索、计划或愿望，不能伪造成共同经历。",
+                    "- 用词和露骨程度服从角色人设、用户偏好和关系阶段；适合直白表达时可以使用明确的成人口语与身体词汇，不必强行使用隐喻。",
+                    "- 成人内容要与当前 APP 的原有格式和普通生活内容融合，不要把所有条目变成同一主题，不要重复固定商品、场景或说法。",
+                    "- 所有相关人物必须是成年人；不得生成任何涉及未成年人的性内容。",
+                    "</private_adult_checkphone_instruction>",
+                ].join("\n"),
+                injection_position: 0,
+                injection_depth: 0,
+                enabled: true,
+                tags: ["checkphone"],
             },
             {
                 identifier: "checkphone_manifest",
