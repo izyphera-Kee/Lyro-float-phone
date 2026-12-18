@@ -1,0 +1,35 @@
+{
+  "sdkVersion": "1.0",
+  "id": "after.dark.private",
+  "name": "After Dark",
+  "version": "1.0.0",
+  "author": "Float 私人定制",
+  "description": "成年虚构角色的私密论坛、日记与愿望收藏夹。内容由所选角色基于人设、关系和记忆生成，并只保存在本应用的私有数据库中。",
+  "icon": "icon.svg",
+  "entry": "index.html",
+  "permissions": [
+    "app.data.read",
+    "app.data.write",
+    "characters.read",
+    "ai.generate",
+    "ui.toast"
+  ],
+  "resources": {
+    "presets": ["presets.json"],
+    "assets": ["icon.svg"]
+  },
+  "primaryTags": ["afterdark"],
+  "extensions": {
+    "chat": {
+      "plusActions": [
+        {
+          "id": "open-after-dark",
+          "label": "After Dark",
+          "entry": "compose",
+          "presentation": "fullscreen",
+          "description": "打开私密论坛，记录或生成一条只属于双方的成人内容。"
+        }
+      ]
+    }
+  }
+}

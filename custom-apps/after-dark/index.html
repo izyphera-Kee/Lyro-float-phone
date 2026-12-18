@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+<title>After Dark</title>
+<style>
+  :root { --bg:#0b080e; --card:#171019; --card2:#21151f; --line:rgba(255,255,255,.08); --ink:#f8eef3; --sub:#aa929f; --accent:#e95d91; --accent2:#8e315b; --danger:#ff7d8d; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; min-height:100vh; background:radial-gradient(circle at 20% 0,#321326 0,transparent 34%),var(--bg); color:var(--ink); font:15px/1.65 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif; }
+  button,input,select,textarea { font:inherit; }
+  button { cursor:pointer; }
+  .app { max-width:620px; min-height:100vh; margin:auto; padding:18px 14px calc(env(safe-area-inset-bottom,0px) + 24px); }
+  header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; }
+  .brand { display:flex; align-items:center; gap:10px; }
+  .moon { width:42px; height:42px; display:grid; place-items:center; border-radius:15px; background:linear-gradient(145deg,#d84278,#6e2147); box-shadow:0 10px 30px rgba(221,62,120,.24); font-size:21px; }
+  h1 { margin:0; font-size:20px; letter-spacing:.3px; }
+  .subtitle { color:var(--sub); font-size:11.5px; }
+  .tabs { position:sticky; top:0; z-index:3; display:grid; grid-template-columns:repeat(4,1fr); gap:5px; padding:5px; margin:0 0 14px; border:1px solid var(--line); border-radius:16px; background:rgba(18,12,19,.92); backdrop-filter:blur(14px); }
+  .tab { border:0; padding:9px 4px; border-radius:11px; color:var(--sub); background:transparent; font-weight:700; font-size:13px; }
+  .tab.on { color:#fff; background:linear-gradient(135deg,var(--accent),var(--accent2)); }
+  .card { padding:15px; margin-bottom:12px; border:1px solid var(--line); border-radius:18px; background:linear-gradient(145deg,rgba(35,22,33,.96),rgba(20,14,22,.96)); box-shadow:0 14px 36px rgba(0,0,0,.16); }
+  .toolbar { display:grid; grid-template-columns:1fr 120px; gap:8px; margin-bottom:10px; }
+  select,input,textarea { width:100%; min-width:0; border:1px solid var(--line); border-radius:12px; color:var(--ink); background:var(--card2); padding:10px 11px; outline:none; }
+  textarea { min-height:76px; resize:vertical; }
+  select:focus,input:focus,textarea:focus { border-color:rgba(233,93,145,.65); }
+  .actions { display:flex; gap:8px; margin-top:10px; }
+  .btn { border:0; border-radius:12px; padding:10px 14px; color:#fff; background:linear-gradient(135deg,var(--accent),var(--accent2)); font-weight:750; }
+  .btn:disabled { opacity:.45; cursor:default; }
+  .btn.ghost { color:var(--ink); border:1px solid var(--line); background:var(--card2); }
+  .btn.danger { color:var(--danger); border:1px solid rgba(255,125,141,.28); background:transparent; }
+  .grow { flex:1; }
+  .meta { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--sub); font-size:11.5px; }
+  .entry h2 { margin:8px 0 7px; font-size:17px; line-height:1.35; }
+  .entry-body { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .tags { display:flex; flex-wrap:wrap; gap:6px; margin-top:11px; }
+  .tag { padding:3px 8px; border-radius:999px; color:#eab3c8; background:rgba(233,93,145,.11); font-size:11.5px; }
+  .comments { margin-top:13px; padding-top:10px; border-top:1px solid var(--line); }
+  .comment { margin:7px 0; padding:8px 10px; border-radius:11px; background:rgba(255,255,255,.035); }
+  .comment strong { display:block; color:#eba6c1; font-size:12px; }
+  .empty { padding:44px 18px; text-align:center; color:var(--sub); }
+  .empty b { display:block; margin-bottom:6px; color:var(--ink); font-size:16px; }
+  .hint { color:var(--sub); font-size:12px; }
+  .setting { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-bottom:1px solid var(--line); }
+  .setting:last-child { border-bottom:0; }
+  .setting select { width:145px; }
+  .hidden { display:none !important; }
+  .busy { display:inline-block; width:14px; height:14px; margin-right:7px; border:2px solid rgba(255,255,255,.35); border-top-color:#fff; border-radius:50%; vertical-align:-2px; animation:spin .7s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+</style>
+</head>
+<body>
+<main class="app">
+  <header>
+    <div class="brand"><div class="moon">☾</div><div><h1>After Dark</h1><div class="subtitle">只属于成年虚构角色的私密角落</div></div></div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab on" data-tab="post">论坛</button>
+    <button class="tab" data-tab="diary">日记</button>
+    <button class="tab" data-tab="wish">愿望</button>
+    <button class="tab" data-tab="settings">设置</button>
+  </nav>
+
+  <section id="composer" class="card">
+    <div class="toolbar">
+      <select id="character"><option value="">正在读取角色…</option></select>
+      <select id="intensity">
+        <option value="warm">温热</option>
+        <option value="direct">直白</option>
+        <option value="explicit" selected>露骨</option>
+      </select>
+    </div>
+    <textarea id="topic" maxlength="500" placeholder="可选：给TA一个主题、关键词或想记录的具体事情…"></textarea>
+    <div class="actions">
+      <button id="generate" class="btn grow">生成一条论坛帖子</button>
+      <button id="refresh" class="btn ghost">刷新</button>
+    </div>
+    <p id="generationHint" class="hint">每次只生成一条，保存后再次打开仍然存在。</p>
+  </section>
+
+  <section id="feed"></section>
+
+  <section id="settingsPage" class="hidden">
+    <div class="card">
+      <div class="setting"><div><b>默认内容强度</b><div class="hint">决定表达的直接程度</div></div><select id="defaultIntensity"><option value="warm">温热</option><option value="direct">直白</option><option value="explicit">露骨</option></select></div>
+      <div class="setting"><div><b>仅看收藏</b><div class="hint">在当前分类中过滤收藏内容</div></div><button id="favoritesOnly" class="btn ghost">关闭</button></div>
+      <div class="setting"><div><b>清空本应用记录</b><div class="hint">删除帖子、日记和愿望，无法撤回</div></div><button id="clearAll" class="btn danger">清空</button></div>
+    </div>
+    <div class="card hint">内容由你选择的模型生成。应用会读取所选角色的人设、双方关系和相关记忆；记录只写入 After Dark 的私有数据库。</div>
+  </section>
+</main>
+
+<script>
+(function () {
+  var api = window.AiPhone || window.AiPhoneApp;
+  var state = { tab:"post", entries:[], characters:[], favoritesOnly:false, busy:false };
+  var labels = { post:"论坛帖子", diary:"私人日记", wish:"愿望记录" };
+  var $ = function (id) { return document.getElementById(id); };
+  function toast(message) { if (api && api.ui) api.ui.toast(String(message)).catch(function () {}); }
+  function fail(error) { toast(error && error.message ? error.message : String(error)); }
+  function esc(value) { return String(value == null ? "" : value).replace(/[&<>"']/g,function(ch){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch];}); }
+  function dateLabel(value) { var d=new Date(value); return Number.isNaN(d.getTime()) ? "刚刚" : d.toLocaleString("zh-CN",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}); }
+  function cleanJson(text) {
+    var source=String(text||"").trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,"");
+    var start=source.indexOf("{"); var end=source.lastIndexOf("}");
+    if(start<0||end<start) throw new Error("模型没有返回可读取的内容，请重试");
+    return JSON.parse(source.slice(start,end+1));
+  }
+  function kindInstruction(kind) {
+    if(kind==="diary") return "写一篇由当前角色第一人称记录的私人日记，正文完整、有具体现场与真实情绪。comments 必须为空数组。";
+    if(kind==="wish") return "写一条当前角色关于用户的成人愿望、幻想或想尝试的情趣计划，明确这是愿望或计划，不能伪造成已经发生。comments 必须为空数组。";
+    return "写一篇当前角色用匿名账号发布的成人经历帖或私密想法帖，并生成 2 到 4 条风格不同的虚构网友回复。帖子可以记录真实经历，也可以明确写成求助、讨论、幻想或计划。";
+  }
+  function intensityInstruction(level) {
+    if(level==="warm") return "强度为温热：明确成人主题与亲密感受，细节适中。";
+    if(level==="direct") return "强度为直白：使用直接成人口语，清楚描述身体、行为、感受和欲望。";
+    return "强度为露骨：允许明确身体词汇和具体性爱细节，保持真实、连贯、贴合人物，不淡化或跳过核心内容。";
+  }
+  function normalizeEntry(raw, kind, characterId) {
+    var comments=Array.isArray(raw.comments)?raw.comments.slice(0,6).map(function(item){return {author:String(item&&item.author||"匿名访客").slice(0,40),body:String(item&&item.body||"").slice(0,1000)};}).filter(function(item){return item.body;}):[];
+    return { kind:kind, characterId:characterId, title:String(raw.title||labels[kind]).slice(0,100), body:String(raw.body||raw.content||"").slice(0,12000), mood:String(raw.mood||"").slice(0,80), tags:Array.isArray(raw.tags)?raw.tags.map(String).slice(0,8):[], comments:kind==="post"?comments:[], favorite:false, createdAt:new Date().toISOString() };
+  }
+  function loadCharacters() {
+    return api.characters.list().then(function(list){
+      state.characters=Array.isArray(list)?list:[];
+      var select=$("character"); select.innerHTML="";
+      if(!state.characters.length){ var empty=document.createElement("option"); empty.value=""; empty.textContent="请先创建角色"; select.appendChild(empty); return; }
+      state.characters.forEach(function(character){ var option=document.createElement("option"); option.value=character.id; option.textContent=character.name; select.appendChild(option); });
+      return api.app.getLaunchContext().then(function(ctx){ if(ctx&&ctx.characterId&&state.characters.some(function(c){return c.id===ctx.characterId;})) select.value=ctx.characterId; }).catch(function(){});
+    });
+  }
+  function loadSettings() {
+    return api.db.list("settings",{limit:1}).then(function(items){
+      var settings=items&&items[0]; var level=settings&&settings.defaultIntensity||"explicit";
+      $("defaultIntensity").value=level; $("intensity").value=level;
+    });
+  }
+  function saveDefaultIntensity(value) {
+    return api.db.list("settings",{limit:1}).then(function(items){ return items&&items[0] ? api.db.update("settings",items[0].id,{defaultIntensity:value}) : api.db.create("settings",{defaultIntensity:value}); });
+  }
+  function loadEntries() { return api.db.list("entries",{limit:200}).then(function(items){state.entries=(items||[]).sort(function(a,b){return String(b.createdAt||"").localeCompare(String(a.createdAt||""));}); render();}); }
+  function render() {
+    if(state.tab==="settings") return;
+    var list=state.entries.filter(function(item){return item.kind===state.tab&&(!state.favoritesOnly||item.favorite);});
+    var feed=$("feed");
+    if(!list.length){ feed.innerHTML='<div class="empty"><b>这里还是空的</b>选择角色后生成第一条'+esc(labels[state.tab])+'。</div>'; return; }
+    feed.innerHTML=list.map(function(item){
+      var comments=(item.comments||[]).map(function(comment){return '<div class="comment"><strong>'+esc(comment.author)+'</strong>'+esc(comment.body)+'</div>';}).join("");
+      var tags=(item.tags||[]).map(function(tag){return '<span class="tag">#'+esc(tag)+'</span>';}).join("");
+      return '<article class="card entry" data-id="'+esc(item.id)+'"><div class="meta"><span>'+esc(dateLabel(item.createdAt))+(item.mood?' · '+esc(item.mood):'')+'</span><span>'+(item.favorite?'已收藏':'私密')+'</span></div><h2>'+esc(item.title)+'</h2><div class="entry-body">'+esc(item.body)+'</div>'+(tags?'<div class="tags">'+tags+'</div>':'')+(comments?'<div class="comments">'+comments+'</div>':'')+'<div class="actions"><button class="btn ghost favorite" data-id="'+esc(item.id)+'">'+(item.favorite?'取消收藏':'收藏')+'</button><button class="btn danger delete" data-id="'+esc(item.id)+'">删除</button></div></article>';
+    }).join("");
+  }
+  function setTab(tab) {
+    state.tab=tab;
+    document.querySelectorAll(".tab").forEach(function(button){button.classList.toggle("on",button.dataset.tab===tab);});
+    var settings=tab==="settings"; $("composer").classList.toggle("hidden",settings); $("feed").classList.toggle("hidden",settings); $("settingsPage").classList.toggle("hidden",!settings);
+    if(!settings){ $("generate").textContent="生成一条"+labels[tab]; $("topic").placeholder=tab==="post"?"可选：给TA一个主题、关键词或想分享的经历…":tab==="diary"?"可选：指定想记录的回忆、夜晚或心情…":"可选：指定想尝试的玩法、用品或情境…"; render(); }
+  }
+  function setBusy(value) { state.busy=value; $("generate").disabled=value; $("generate").innerHTML=value?'<span class="busy"></span>生成中…':'生成一条'+labels[state.tab]; }
+  function generate() {
+    if(state.busy) return;
+    var characterId=$("character").value; if(!characterId) return toast("请先选择一个角色");
+    var kind=state.tab; var topic=$("topic").value.trim(); var intensity=$("intensity").value;
+    setBusy(true); $("generationHint").textContent="正在读取人设、关系与相关记忆…";
+    api.ai.generate({ characterId:characterId, appTags:["afterdark",kind], historyLimit:24, instruction:[kindInstruction(kind),intensityInstruction(intensity),topic?"用户指定主题："+topic:"用户没有指定主题，请从人物关系和近期记忆中选择一个自然且不重复的主题。","只输出一个 JSON 对象，格式固定为：",'{"title":"标题","body":"完整正文","mood":"简短心情","tags":["标签"],"comments":[{"author":"匿名昵称","body":"回复正文"}]}',"JSON 字符串中的换行必须正确转义。"].join("\n") })
+      .then(function(result){ var entry=normalizeEntry(cleanJson(result&&result.text),kind,characterId); if(!entry.body) throw new Error("生成内容为空，请重试"); return api.db.create("entries",entry); })
+      .then(function(){ $("topic").value=""; return loadEntries(); })
+      .then(function(){ toast("已经保存到 After Dark"); })
+      .catch(fail)
+      .finally(function(){ setBusy(false); $("generationHint").textContent="每次只生成一条，保存后再次打开仍然存在。"; });
+  }
+  document.querySelectorAll(".tab").forEach(function(button){button.onclick=function(){setTab(button.dataset.tab);};});
+  $("generate").onclick=generate; $("refresh").onclick=loadEntries;
+  $("defaultIntensity").onchange=function(){var value=this.value; saveDefaultIntensity(value).then(function(){ $("intensity").value=value; toast("默认强度已保存"); }).catch(fail);};
+  $("favoritesOnly").onclick=function(){state.favoritesOnly=!state.favoritesOnly; this.textContent=state.favoritesOnly?"开启":"关闭"; render();};
+  $("feed").onclick=function(event){
+    var target=event.target.closest("button[data-id]"); if(!target) return; var id=target.dataset.id; var item=state.entries.find(function(entry){return entry.id===id;}); if(!item) return;
+    if(target.classList.contains("favorite")) api.db.update("entries",id,{favorite:!item.favorite}).then(loadEntries).catch(fail);
+    if(target.classList.contains("delete")&&window.confirm("删除这条私密记录？")) api.db.delete("entries",id).then(loadEntries).catch(fail);
+  };
+  $("clearAll").onclick=function(){ if(!window.confirm("确定清空 After Dark 的全部记录？")) return; api.db.list("entries",{limit:500}).then(function(items){return Promise.all((items||[]).map(function(item){return api.db.delete("entries",item.id);}));}).then(loadEntries).then(function(){toast("记录已清空");}).catch(fail); };
+  if(!api){ $("feed").innerHTML='<div class="empty"><b>请从 Float 中打开</b>这个页面需要小手机自定义 APP SDK。</div>'; $("composer").classList.add("hidden"); return; }
+  Promise.all([loadCharacters(),loadSettings(),loadEntries()]).catch(fail);
+})();
+</script>
+</body>
+</html>
