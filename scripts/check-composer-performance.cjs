@@ -1,0 +1,43 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const Module = require('node:module');
+const ts = require('typescript');
+const {window} = require('linkedom').parseHTML('<html><body><div id="root"></div></body></html>');
+Object.assign(global, {window, document:window.document, HTMLElement:window.HTMLElement, IS_REACT_ACT_ENVIRONMENT:true});
+const project = path.resolve(__dirname, '..'), resolve = Module._resolveFilename;
+Module._resolveFilename = function(name, parent, ...rest) { return resolve.call(this, name.startsWith('@/') ? path.join(project,name.slice(2)) : name,parent,...rest); };
+for (const ext of ['.ts','.tsx']) require.extensions[ext] = (mod,file) => mod._compile(ts.transpileModule(fs.readFileSync(file,'utf8'), {compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText,file);
+const React=require('react'), {act}=React, {createRoot}=require('react-dom/client');
+function mock(file, exports) { const id=path.join(project,file);require.cache[id]={id,filename:id,loaded:true,exports}; }
+const reads=[];
+mock('lib/custom-sticker-storage.ts',{loadStickerPacksForCharacters:()=>[{id:'pack',stickers:Array.from({length:2000},(_,i)=>({id:String(i),name:`测试${i}`,assetId:`asset${i}`}))}]});
+mock('lib/sticker-data.ts',{STICKER_PACKS:[]});
+mock('lib/theme-storage.ts',{getThemeAssetMap:async ids=>{reads.push(ids);return Object.fromEntries(ids.map(id=>[id,`https://example.test/${id}`]));}});
+async function main() {
+  const frames=new Map();let serial=0,measurements=0;
+  global.requestAnimationFrame=fn=>{frames.set(++serial,fn);return serial;};
+  global.cancelAnimationFrame=id=>frames.delete(id);
+  const {scheduleTextareaResize}=require('../lib/textarea-autosize.ts');
+  const el={style:{height:'20px'},isConnected:true,get scrollHeight(){measurements++;return 170;}};
+  for(let i=0;i<50;i++)scheduleTextareaResize(el,120);
+  assert.equal(measurements,0,'input handlers must not synchronously force layout');
+  assert.equal(frames.size,1,'many IME events coalesce to one frame');
+  for(const fn of frames.values())fn();frames.clear();
+  assert.equal(measurements,1);assert.equal(el.style.height,'120px');
+  el.isConnected=false;scheduleTextareaResize(el,120);for(const fn of frames.values())fn();frames.clear();
+  assert.equal(measurements,1,'leaving the page must not measure a detached input');
+  const {StickerSearchSuggest}=require('../components/chat/sticker-search-suggest.tsx');
+  const root=createRoot(document.getElementById('root')), ids=['character'];
+  const draw=query=>root.render(React.createElement(StickerSearchSuggest,{query,characterIds:ids,onSend(){},onClose(){}}));
+  await act(async()=>{draw('测试');});
+  assert.equal(reads.length,0,'mount must not load the 2000-image pack');
+  await act(async()=>{await new Promise(r=>setTimeout(r,340));});
+  assert.equal(reads.length,1);assert.ok(reads[0].length<=12,'only matched images are loaded');
+  const before=reads.length;
+  await act(async()=>{draw('测');draw('测试1');});
+  assert.equal(reads.length,before,'keystrokes do not immediately read image assets');
+  await act(async()=>{root.unmount();});
+  console.log('PASS: coalesced IME layout, capped height, detached input, deferred sticker images and at-most-12 asset reads.');
+}
+main().catch(e=>{console.error(e);process.exitCode=1;});
