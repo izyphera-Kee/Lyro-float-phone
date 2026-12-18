@@ -4,15 +4,17 @@
 // 点击直接发送（复用 onSendSticker 的 sticker 消息通道），发送后由父组件清空输入。
 // 数据源 = 内置表情包（sticker-data，emoji 兜底）+ 当前会话角色绑定的自定义贴纸包（IndexedDB 解析出 url）。
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { STICKER_PACKS } from "@/lib/sticker-data";
-import { loadStickerPacksForCharacters, resolvePackStickerMap } from "@/lib/custom-sticker-storage";
+import { loadStickerPacksForCharacters } from "@/lib/custom-sticker-storage";
+import { getThemeAssetMap } from "@/lib/theme-storage";
 
 export type StickerSearchItem = {
   key: string;
   name: string;
   /** 自定义贴纸解析出的图片地址（dataUrl / externalUrl） */
   url?: string;
+  assetId?: string;
   /** 内置表情的 emoji 兜底显示 */
   emoji?: string;
 };
@@ -41,33 +43,15 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
 
   // ── 加载自定义贴纸（按会话角色绑定的包），解析出 name → url ──
   const [customItems, setCustomItems] = useState<StickerSearchItem[]>([]);
-  const loadSeqRef = useRef(0);
   useEffect(() => {
-    const seq = ++loadSeqRef.current;
-    let cancelled = false;
-    (async () => {
       const packs = loadStickerPacksForCharacters(characterIds).filter((pack) => pack.stickers.length > 0);
-      const urlByName: Record<string, string> = {};
-      for (const pack of packs) {
-        const map = await resolvePackStickerMap(pack);
-        for (const [name, url] of Object.entries(map)) {
-          if (url) urlByName[name] = url;
-        }
-      }
-      if (cancelled) return;
       const items: StickerSearchItem[] = [];
       for (const pack of packs) {
         for (const sticker of pack.stickers) {
-          items.push({ key: `custom:${pack.id}:${sticker.id}`, name: sticker.name, url: urlByName[sticker.name] });
+          items.push({ key: `custom:${pack.id}:${sticker.id}`, name: sticker.name, url: sticker.externalUrl, assetId: sticker.assetId });
         }
       }
       setCustomItems(items);
-    })();
-    return () => {
-      cancelled = true;
-      // 只清理最后一次加载，避免竞态时旧结果覆盖新结果
-      if (loadSeqRef.current === seq) setCustomItems([]);
-    };
   }, [characterIds]);
 
   // ── 内置表情包（emoji 兜底） ──
@@ -105,6 +89,18 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
     return out;
   }, [debouncedQuery, builtinItems, customItems]);
 
+  // Only resolve the at-most-12 matches, never decode a whole sticker collection
+  // while the user is composing text. Ignore results from an older query.
+  const [assets, setAssets] = useState<Record<string, string>>({});
+  useEffect(() => {
+    let cancelled = false;
+    const ids = [...new Set(results.filter(item => !item.url && item.assetId).map(item => item.assetId!))];
+    if (!ids.length) { setAssets({}); return; }
+    void getThemeAssetMap(ids).then(map => { if (!cancelled) setAssets(map); })
+      .catch(() => { if (!cancelled) setAssets({}); });
+    return () => { cancelled = true; };
+  }, [results]);
+
   if (!debouncedQuery || results.length === 0) return null;
 
   return (
@@ -125,10 +121,13 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
           maxWidth: "100%",
         }}
       >
-        {results.map((item) => (
+        {results.map((original) => {
+          const item = { ...original, url: original.url || (original.assetId ? assets[original.assetId] : undefined) };
+          return (
           <button
             key={item.key}
             type="button"
+            disabled={Boolean(item.assetId && !item.url)}
             onClick={() => {
               onSend(item.name, item.url);
               onClose();
@@ -148,7 +147,7 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
             </span>
             <span className="ts-11 text-[var(--c-text)] opacity-75 max-w-[64px] truncate leading-tight">{item.name}</span>
           </button>
-        ))}
+        ); })}
       </div>
     </div>
   );

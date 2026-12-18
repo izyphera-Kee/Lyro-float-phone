@@ -109,6 +109,7 @@ import { addChatFavorite } from "@/lib/favorites-storage";
 import "@/styles/imessage-composer-polish.css";
 import "@/styles/chat-composer.css";
 import { useChatComposerViewport } from "./use-chat-composer-viewport";
+import { scheduleTextareaResize } from "@/lib/textarea-autosize";
 import { resolveChatUiStyle, resolveChatBeautyPreset } from "@/lib/chat-beauty-preset";
 import { useChatAppearance } from "./use-chat-appearance";
 import { useGlassContrast } from "./use-glass-contrast";
@@ -927,8 +928,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                 onChange={e => {
                     setInputText(e.target.value);
                     setSuggestClosed(false);
-                    e.target.style.height = "auto";
-                    e.target.style.height = Math.min(e.target.scrollHeight, isIMessage ? 72 : 120) + "px";
+                    scheduleTextareaResize(e.target, isIMessage ? 72 : 120);
                 }}
                 onFocus={(e) => {
                     if (panelOpen) {
@@ -1178,8 +1178,7 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
                 onChange={e => {
                     inputTextRef.current = e.target.value;
                     setInputText(e.target.value);
-                    e.target.style.height = "auto";
-                    e.target.style.height = Math.min(e.target.scrollHeight, 120) + "px";
+                    scheduleTextareaResize(e.target, 120);
                 }}
                 onFocus={(e) => {
                     if (showEmojiPanel) {
