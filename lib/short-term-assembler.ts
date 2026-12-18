@@ -1052,6 +1052,9 @@ export function prepareShortTermContext(
         afterTimestamp?: string;
         timeAware?: boolean;
         promptTimestampOptions?: PromptTimestampOptions;
+        /** Per-request cap; does not change the saved global memory settings. */
+        tokenBudget?: number;
+        preserveLatestHistory?: boolean;
     },
 ): {
     recentBlocks: RecentBlock[];
@@ -1077,7 +1080,10 @@ export function prepareShortTermContext(
 
     // Activation context: full timeline for keyword matching (not truncated)
     const wbActivationContext = timeline.slice(-10).map(e => e.content).join("\n");
-    const budget = memConfig.shortTermTokenBudget;
+    const configuredBudget = memConfig.shortTermTokenBudget;
+    const budget = options?.tokenBudget !== undefined
+        ? Math.min(configuredBudget > 0 ? configuredBudget : Infinity, options.tokenBudget)
+        : configuredBudget;
     const currentTag = getFeatureTag(appId);
     const history = applyShortMemoryToChatHistory(characterId, options?.history ?? [], appId);
     const currentHistoryKeys = new Set(history.map(message => `${message.sessionId}\u0000${message.id}`));
@@ -1252,6 +1258,7 @@ export function prepareShortTermContext(
     // Determine survivors
     const survivingEntryIds = new Set<string>();
     const survivingMsgIndices = new Set<number>();
+    if (options?.preserveLatestHistory && history.length) survivingMsgIndices.add(history.length - 1);
     for (let i = startIdx; i < pool.length; i++) {
         const p = pool[i];
         if (p.kind === "entry") survivingEntryIds.add(p.entryId);
@@ -1306,6 +1313,13 @@ export function prepareShortTermContext(
         });
     }
 
+    if (options?.preserveLatestHistory && history.length) {
+        const historyIndex = historyIndexMap.get(history.length - 1);
+        if (historyIndex !== undefined && !unifiedRecentItems.some(item => item.kind === "history" && item.historyIndex === historyIndex)) {
+            unifiedRecentItems.push({ kind: "history", timestamp: history.at(-1)!.createdAt, historyIndex });
+            unifiedRecentItems.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+        }
+    }
     return { recentBlocks, truncatedHistory, wbActivationContext, unifiedRecentItems };
 }
 

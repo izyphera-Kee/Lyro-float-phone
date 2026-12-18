@@ -11,7 +11,7 @@ import {
 } from "./settings-storage";
 import type { ApiConfig, PresetConfig, RegexConfig, WorldBookConfig } from "./settings-types";
 import { assemblePromptPayload, type LLMMessage } from "./llm-prompt-assembler";
-import { previewMessagesForApi, sendLLMRequestPreferStream, sendLLMStreamRequest, ChatEngineError } from "./chat-engine";
+import { previewMessagesForApi, sendLLMRequest, sendLLMRequestPreferStream, sendLLMStreamRequest, shouldFallbackFromStreamError, ChatEngineError } from "./chat-engine";
 import { loadMemoryConfig } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
 import { formatCoreMemories, formatLongTermMemories } from "./memory-injector";
@@ -296,10 +296,12 @@ export async function generateStoryCompletion(
   let rawOutput: string;
   if (options?.globalSettings?.streamingEnabled) {
     let receivedDelta = false;
+    let receivedReasoning = false;
     try {
       const streamed = await sendLLMStreamRequest(apiConfig, preset, llmMessages, regexes, {
         characterName: character.name,
       }, { skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal }, {
+        onReasoningDelta: () => { receivedReasoning = true; },
         onDelta: (text) => {
           receivedDelta = true;
           options.onDelta?.(text);
@@ -307,10 +309,10 @@ export async function generateStoryCompletion(
       });
       rawOutput = streamed.content;
     } catch (error) {
-      // 某些中转只是不支持 SSE：在尚未吐出任何正文时安全回退普通生成；
-      // 已经吐过增量则不重试，避免一次操作生成两份互相不同的正文。
-      if (receivedDelta || options.signal?.aborted) throw error;
-      rawOutput = await sendLLMRequestPreferStream(apiConfig, preset, llmMessages, regexes, {
+      // Only an explicit SSE incompatibility can fall back once to a plain
+      // request. Network/timeout failures and any reasoning or text never retry.
+      if (receivedDelta || receivedReasoning || options.signal?.aborted || !shouldFallbackFromStreamError(error)) throw error;
+      rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, {
         characterName: character.name,
       }, { skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
     }
@@ -377,7 +379,8 @@ async function buildStoryPromptMessages(
   const prepareContext = async (id: string, userName: string) => {
     const timeline = await loadNativeTimelineAsync(id, { appId: "story", userName, afterTimestamp, timeAware, signal });
     throwIfAborted(signal);
-    return prepareShortTermContext(id, "story", { userName, history: historyMessages, afterTimestamp, timeAware, timeline });
+    return prepareShortTermContext(id, "story", { userName, history: historyMessages, afterTimestamp, timeAware, timeline,
+      tokenBudget: 24_000, preserveLatestHistory: true });
   };
   const context = independent
     ? {
@@ -425,6 +428,10 @@ async function buildStoryPromptMessages(
     dwellingContext: independent || isEnsemble ? null : undefined,
   });
   if (independent && openingSnapshot) messages.push({ role: "system", content: "本次是独立剧情。开场参考记忆仅来自创建时保存的最近记忆，不代表本次剧情会写入角色记忆；之后的独立剧情只在本会话内延续，不补入新的外部经历。" });
+  // Keep the newest plot state even when older full prose no longer fits the
+  // transport budget. Never rewrite or delete the saved story messages.
+  const latestSummary = [...history].reverse().find(message => message.role === "assistant" && message.storySummary?.trim())?.storySummary;
+  if (latestSummary?.trim()) messages.push({ role: "system", content: `# 最近剧情状态\n以下为本会话最近保存的剧情总结；后续用户输入优先于此总结。\n${latestSummary.trim()}` });
   const shownImage = history.at(-1);
   if (shownImage?.role === "user" && shownImage.imageRef) {
     const url = await loadShownImageDataUrl(shownImage.imageRef);

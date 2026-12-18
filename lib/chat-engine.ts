@@ -107,6 +107,13 @@ export class ChatEngineError extends Error {
     }
 }
 
+/** Retry only an explicit stream-compatibility rejection, never a network or timeout failure. */
+export function shouldFallbackFromStreamError(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error);
+    return /API Stream Error (?:405|406|415|501):/i.test(message)
+        || (/API Stream Error (?:400|422):/i.test(message) && /stream|sse|流式/i.test(message));
+}
+
 const LLM_IMAGE_MAX_SIDE = 512;
 const LLM_IMAGE_JPEG_QUALITY = 0.72;
 
@@ -758,6 +765,7 @@ async function readSseStream(
     let buffer = "";
     let content = "";
     let rawResponse = "";
+    let streamFinished = false;
     // 时间戳剥离器会一直扣住流尾巴的 64 个字符等括号闭合，流结束才吐出来。
     // 要求"所见即模型所写"的调用方（独家特调）把它整个关掉：增量来一个字出一个字，
     // 否则模型在末尾写机括标记行（〔记〕这类）时，整行都压在扣留窗里，看起来像卡死。
@@ -768,6 +776,11 @@ async function readSseStream(
     // 容错解析：中转把长 JSON 行切开时做碎片重组，不再静默丢增量（见 sse-json.ts）
     const sseParser = createSseJsonParser();
     const handleParsed = async (parsed: unknown) => {
+        const record = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
+        if (record.error) {
+            const detail = typeof record.error === "string" ? record.error : JSON.stringify(record.error);
+            throw new ChatEngineError(`API Stream Error: ${detail}`);
+        }
         const parts = parseProviderStreamDelta(providerKind, parsed);
         if (parts.reasoning) {
             await callbacks?.onReasoningDelta?.(parts.reasoning);
@@ -779,6 +792,10 @@ async function readSseStream(
                 await callbacks?.onDelta?.(cleanDelta);
             }
         }
+        if (record.type === "message_stop") streamFinished = true;
+        // Native Gemini ends with finishReason; some gateways keep HTTP open.
+        if (providerKind === "gemini" && Array.isArray(record.candidates)
+            && record.candidates.some((item: { finishReason?: string }) => Boolean(item.finishReason))) streamFinished = true;
     };
     const handleEvent = async (eventText: string) => {
         // 原始流只为调试快照保留头部：长输出整条累积会把低内存设备的 WebView 顶爆
@@ -786,8 +803,10 @@ async function readSseStream(
         for (const parsed of sseParser.pushEvent(eventText)) {
             await handleParsed(parsed);
         }
+        if (eventText.split("\n").some(line => /^data:\s*\[DONE\]\s*$/.test(line))) streamFinished = true;
     };
 
+    try {
     while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -796,10 +815,12 @@ async function readSseStream(
         buffer = parsed.rest;
         for (const eventText of parsed.events) {
             await handleEvent(eventText);
+            if (streamFinished) break;
         }
+        if (streamFinished) break;
     }
     buffer += decoder.decode();
-    if (buffer.trim()) {
+    if (!streamFinished && buffer.trim()) {
         await handleEvent(buffer);
     }
     for (const parsed of sseParser.flush()) {
@@ -811,6 +832,11 @@ async function readSseStream(
         await callbacks?.onDelta?.(finalContent);
     }
     return { content, rawResponse };
+    } finally {
+        // Do not await a remote cancel acknowledgement: the server may never close.
+        void reader.cancel().catch(() => {});
+        reader.releaseLock();
+    }
 }
 
 export async function sendLLMStreamRequest(
@@ -867,7 +893,20 @@ export async function sendLLMStreamRequest(
                 await (pluginCallbacks ?? callbacks)?.onReasoningDelta?.(text);
             },
         };
-        const { content: streamedContent, rawResponse } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip);
+        let streamedContent: string;
+        let rawResponse: string;
+        if (/application\/json/i.test(response.headers.get("content-type") || "")) {
+            // Some gateways ignore stream:true and return a complete JSON reply.
+            // Consume that reply instead of paying for a second generation.
+            const data = await response.json();
+            const parsed = parseProviderResponse(request.providerKind, data);
+            streamedContent = parsed.content || "";
+            rawResponse = JSON.stringify(data);
+            if (parsed.reasoning) await streamLogCallbacks.onReasoningDelta?.(parsed.reasoning);
+            if (streamedContent) await streamLogCallbacks.onDelta?.(streamedContent);
+        } else {
+            ({ content: streamedContent, rawResponse } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip));
+        }
         if (!streamedContent.trim()) {
             throw new ChatEngineError("流式响应没有解析到文本增量。");
         }
@@ -912,7 +951,12 @@ export async function sendLLMStreamRequest(
         }
         if (error instanceof ChatEngineError) throw error;
         const detail = error instanceof Error ? error.message : String(error);
-        throw new ChatEngineError(`Stream Network Error connecting to AI Provider: ${detail}`);
+        const bodyBytes = new TextEncoder().encode(JSON.stringify(request.body)).byteLength;
+        const largest = request.messagesForLog.map((message, index) => ({
+            index, role: message.role, marker: message.marker || "unmarked",
+            bytes: new TextEncoder().encode(typeof message.content === "string" ? message.content : JSON.stringify(message.content)).byteLength,
+        })).sort((a, b) => b.bytes - a.bytes)[0];
+        throw new ChatEngineError(`Stream Network Error connecting to AI Provider: ${detail}\n请求诊断：provider=${config.provider}, model=${config.defaultModel}, app=${options?.appId ?? "chat"}, messages=${request.messagesForLog.length}, bodyBytes=${bodyBytes}, estimatedTokens=${Math.ceil(bodyBytes / 3)}, largestMessageBytes=${largest?.bytes ?? 0}, largestRole=${largest?.role ?? ""}, largestIndex=${largest?.index ?? -1}, largestSource=${largest?.marker ?? ""}`);
     } finally {
         clearTimeout(llmTimeout);
         detachExternalAbort();
@@ -923,7 +967,7 @@ export async function sendLLMStreamRequest(
  * 和 sendLLMRequest 同签名、同返回（一次拿到全文），但传输优先走流式。
  * iOS Safari 对迟迟收不到任何响应数据的请求约 60 秒就判超时，非流式的长生成（剧情等）在 iPhone 上会必挂；
  * 流式一开始就陆续有数据，不会被判空闲。界面不变，仍是收齐后整段显示。
- * 什么都没收到就失败（接口或中转不支持 SSE 等）时退回 sendLLMRequest 重试一次；
+ * 只有接口明确拒绝 SSE 且没有收到内容时，才退回 sendLLMRequest 一次；
  * 已经收到正文或思考内容后再断开，或调用方主动中止，按原样抛出（避免同一次长生成计费两次）。
  */
 export async function sendLLMRequestPreferStream(
@@ -954,7 +998,7 @@ export async function sendLLMRequestPreferStream(
         }
         return result.content;
     } catch (error) {
-        if (received || options?.signal?.aborted) throw error;
+        if (received || options?.signal?.aborted || !shouldFallbackFromStreamError(error)) throw error;
         console.warn("[ChatEngine] 流式请求没有收到内容，退回非流式重试：", error);
         return sendLLMRequest(config, preset, messages, regexes, meta, options);
     }
@@ -1014,6 +1058,7 @@ export async function sendLLMRequest(
         largestMessageRole: largestMessage.role,
         largestMessageSize: largestMessage.size,
         largestMessageBytes: largestMessage.index >= 0 ? messageByteSizes[largestMessage.index] ?? 0 : 0,
+        largestMessageSource: request.messagesForLog[largestMessage.index]?.marker || "unmarked",
     };
 
     console.log("[ChatEngine] Message roles:", request.messagesForLog.map((m, i) => `${i}:${m.role}`).join(" → "));
@@ -1098,7 +1143,7 @@ export async function sendLLMRequest(
         if (error instanceof ChatEngineError) throw error;
         const detail = error instanceof Error ? error.message : String(error);
         throw new ChatEngineError(
-            `Network Error connecting to AI Provider: ${detail}\n请求诊断：provider=${requestDebugInfo.provider}, model=${requestDebugInfo.model}, app=${requestDebugInfo.appId}, messages=${requestDebugInfo.messageCount}, bodySize=${requestDebugInfo.bodySize}, bodyBytes=${requestDebugInfo.bodyBytes}, estimatedTokens=${requestDebugInfo.bodyTokenEstimate}, largestMessage=${requestDebugInfo.largestMessageSize}, largestMessageBytes=${requestDebugInfo.largestMessageBytes}, largestRole=${requestDebugInfo.largestMessageRole}, largestIndex=${requestDebugInfo.largestMessageIndex}`,
+            `Network Error connecting to AI Provider: ${detail}\n请求诊断：provider=${requestDebugInfo.provider}, model=${requestDebugInfo.model}, app=${requestDebugInfo.appId}, messages=${requestDebugInfo.messageCount}, bodySize=${requestDebugInfo.bodySize}, bodyBytes=${requestDebugInfo.bodyBytes}, estimatedTokens=${requestDebugInfo.bodyTokenEstimate}, largestMessage=${requestDebugInfo.largestMessageSize}, largestMessageBytes=${requestDebugInfo.largestMessageBytes}, largestRole=${requestDebugInfo.largestMessageRole}, largestIndex=${requestDebugInfo.largestMessageIndex}, largestSource=${requestDebugInfo.largestMessageSource}`,
         );
     } finally {
         clearTimeout(llmTimeout);
