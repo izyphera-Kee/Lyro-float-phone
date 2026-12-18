@@ -880,6 +880,8 @@ function measureTextareaCaretRect(textarea: HTMLTextAreaElement): KeyboardTarget
   mirror.style.position = "fixed";
   mirror.style.visibility = "hidden";
   mirror.style.pointerEvents = "none";
+  // Caret measurement must not invalidate layout outside this temporary mirror.
+  mirror.style.contain = "layout style paint";
   mirror.style.left = "-10000px";
   mirror.style.top = "0";
   mirror.style.width = `${textarea.clientWidth}px`;
@@ -953,7 +955,6 @@ function useAndroidCaretKeyboardLift() {
 
       const keyboardTop = viewport.offsetTop + viewport.height;
       const keyboardInset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
-      const targetRect = getKeyboardTargetRect(element);
       const gap = 36;
 
       if (keyboardInset < 80) {
@@ -961,13 +962,23 @@ function useAndroidCaretKeyboardLift() {
         return;
       }
 
+      // Most composers already sit above the keyboard. If the entire field is
+      // clear even without our lift, every caret position is clear as well.
+      // Avoid creating and laying out a text mirror on each input/keyup event.
+      const fieldRect = element.getBoundingClientRect();
+      if (fieldRect.top >= viewport.offsetTop && fieldRect.bottom + currentLift + gap <= keyboardTop) {
+        applyLift(0);
+        return;
+      }
+
+      const targetRect = getKeyboardTargetRect(element);
       const naturalBottom = targetRect.bottom + currentLift;
       const neededLift = Math.max(0, naturalBottom + gap - keyboardTop);
       applyLift(Math.min(keyboardInset, neededLift));
     };
 
     const requestUpdate = () => {
-      if (raf) window.cancelAnimationFrame(raf);
+      if (raf) return;
       raf = window.requestAnimationFrame(update);
     };
 
