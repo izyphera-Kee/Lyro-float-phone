@@ -53,6 +53,7 @@ function MiniPhoneIcon({ size = 18 }: { size?: number }) {
 }
 import { StoryAppearanceEditor } from "./story-appearance-editor";
 import { useStoryInputDraft } from "./use-story-input-draft";
+import { scheduleTextareaResize } from "@/lib/textarea-autosize";
 import { useStoryIllustrations } from "./use-story-illustrations";
 import { StoryIllustrationView } from "./story-illustration-view";
 import { StoryAppearanceVariables } from "./story-appearance-variables";
@@ -370,8 +371,7 @@ function injectFloatingStoryChatContext(
 }
 
 function resizeStoryComposerTextarea(el: HTMLTextAreaElement) {
-  el.style.height = "auto";
-  el.style.height = Math.min(el.scrollHeight, 120) + "px";
+  scheduleTextareaResize(el, 120);
 }
 
 type StoryComposerAppendRequest = {
