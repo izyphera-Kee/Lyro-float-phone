@@ -292,27 +292,6 @@ export async function generateStoryCompletion(
   const sourceSession = loadStorySessions().find(item=>item.id === history[0]?.sessionId);
   const userIdentity = sourceSession?.facingIdentity !== undefined ? sourceSession.facingIdentity : resolveUserIdentity(characterId, "story");
   const macroEngine = new MacroEngine(character.name, userIdentity?.name ?? "用户");
-  // Final assembled story text can exceed the individual memory windows through presets or extra context.
-  // Fail before requesting the model; do not silently rewrite persona or delete saved history.
-  if (!(options?.storyMemory?.independent ?? sourceSession?.independentStory ?? false)
-    && new Set([characterId, ...(options?.participantIds || [])]).size === 1) {
-    const sections = llmMessages.map((message, index) => {
-      const text = typeof message.content === "string" ? message.content
-        : message.content.filter(part => part.type === "text").map(part => part.text).join("\n");
-      return { source: message._debugMeta?.marker || message.role + "[" + (index + 1) + "]",
-        estimate: Math.ceil(new TextEncoder().encode(text).byteLength / 3) + 4 };
-    });
-    const estimatedInput = sections.reduce((sum, section) => sum + section.estimate, 0);
-    if (estimatedInput > 45_000) {
-      const largest = [...sections].sort((a, b) => b.estimate - a.estimate).slice(0, 3)
-        .map(section => section.source + " ≈ " + section.estimate.toLocaleString()).join("；");
-      throw new ChatEngineError("剧情输入过大，已暂停本次生成（尚未发送剧情模型请求）。文本保守估算约 "
-        + estimatedInput.toLocaleString() + " Tokens，上限 45,000。最大来源：" + largest
-        + "。请在提示词查看器检查对应预设、记忆或悬浮聊天内容；记录仍保留。");
-    }
-  }
-
-
   let rawOutput: string;
   if (options?.globalSettings?.streamingEnabled) {
     let receivedDelta = false;
@@ -390,14 +369,8 @@ async function buildStoryPromptMessages(
   const effectiveWorldBooks = mergeParticipantWorldBooks(worldBooks, participantCharacters.map((item) => item.id));
   const isEnsemble = participantCharacters.length > 1;
   const historyMessages = history.map((message) => toHistoryMessage(message, contextExcludedTags));
-  const savedMemoryConfig = loadMemoryConfig();
+  const memConfig = loadMemoryConfig();
   const independent = storyMemory?.independent ?? sourceSession?.independentStory ?? false;
-  const boundedBudget = (value: number, cap: number) => Number.isFinite(value) ? Math.max(0, Math.min(value, cap)) : cap;
-  const memConfig = !independent && !isEnsemble ? {
-    ...savedMemoryConfig,
-    longTermTokenBudget: boundedBudget(savedMemoryConfig.longTermTokenBudget, 4_000),
-    coreMemoryTokenBudget: boundedBudget(savedMemoryConfig.coreMemoryTokenBudget, 3_000),
-  } : savedMemoryConfig;
   const openingSnapshot = independent ? storyMemory?.openingRecentMemory ?? sourceSession?.openingRecentMemory : undefined;
   const openingText = openingSnapshot ? (await import("./opening-recent-memory")).openingRecentMemoryText(openingSnapshot, characterId) : "";
   const timeAware = globalSettings?.timeAware !== false;
@@ -406,7 +379,7 @@ async function buildStoryPromptMessages(
     const timeline = await loadNativeTimelineAsync(id, { appId: "story", userName, afterTimestamp, timeAware, signal });
     throwIfAborted(signal);
     return prepareShortTermContext(id, "story", { userName, history: historyMessages, afterTimestamp, timeAware, timeline,
-      tokenBudget: !independent && !isEnsemble ? 12_000 : 24_000, preserveLatestHistory: true });
+      tokenBudget: 24_000, preserveLatestHistory: true });
   };
   const context = independent
     ? {
