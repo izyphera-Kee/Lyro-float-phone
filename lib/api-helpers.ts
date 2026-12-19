@@ -249,17 +249,38 @@ export async function simpleLLMCall(
     }
 }
 
-export function extractUsage(data: Record<string, unknown>): { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number } | undefined {
-    if (!data) return undefined;
+export type ApiUsage = { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; cached_input_tokens?: number; cache_write_tokens?: number };
+
+// Only use counts actually returned by the provider; missing cache data is not a zero hit.
+export function extractUsage(data: unknown): ApiUsage | undefined {
+    if (!data || typeof data !== "object") return undefined;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const d = data as any;
-    const usage = d?.usage ?? d?.output?.usage ?? d?.candidates?.[0]?.usageMetadata;
-    if (!usage) return undefined;
-    return {
-        prompt_tokens: usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount,
-        completion_tokens: usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount,
-        total_tokens: usage.total_tokens ?? usage.totalTokenCount,
-    };
+    const u = d.usage ?? d.usageMetadata ?? d.message?.usage ?? d.response?.usage ?? d.output?.usage ?? d.candidates?.[0]?.usageMetadata;
+    if (!u || typeof u !== "object") return undefined;
+    const count = (...values: unknown[]): number | undefined => values.find((v): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0);
+    const cached = count(u.prompt_tokens_details?.cached_tokens, u.input_tokens_details?.cached_tokens, u.cachedContentTokenCount, u.cache_read_input_tokens, u.prompt_cache_hit_tokens, u.total_cached_tokens);
+    const written = count(u.cache_creation_input_tokens, u.prompt_tokens_details?.cache_write_tokens, u.input_tokens_details?.cache_write_tokens);
+    let input = count(u.prompt_tokens, u.input_tokens, u.promptTokenCount, u.total_input_tokens);
+    // Anthropic input_tokens excludes the separate cache read/write counts.
+    if (input !== undefined && u.prompt_tokens === undefined && u.input_tokens !== undefined && (u.cache_read_input_tokens !== undefined || u.cache_creation_input_tokens !== undefined)) {
+        input += (count(u.cache_read_input_tokens) ?? 0) + (count(u.cache_creation_input_tokens) ?? 0);
+    }
+    const output = count(u.completion_tokens, u.output_tokens, u.candidatesTokenCount, u.total_output_tokens);
+    const total = count(u.total_tokens, u.totalTokenCount);
+    const result: ApiUsage = {};
+    if (input !== undefined) result.prompt_tokens = input;
+    if (output !== undefined) result.completion_tokens = output;
+    if (total !== undefined) result.total_tokens = total;
+    if (cached !== undefined) result.cached_input_tokens = cached;
+    if (written !== undefined) result.cache_write_tokens = written;
+    return Object.keys(result).length ? result : undefined;
+}
+
+// Stream usage is cumulative/partial, not a per-event token delta.
+export function mergeUsage(previous: ApiUsage | undefined, data: unknown): ApiUsage | undefined {
+    const next = extractUsage(data);
+    return next ? { ...previous, ...next } : previous;
 }
 
 export function extractFinishReason(data: Record<string, unknown>): string | undefined {
