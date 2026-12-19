@@ -90,6 +90,7 @@ const firingSet = new Set<string>(); // sessions currently mid-API-call
 const cancelledWhileFiring = new Set<string>(); // cancelled during in-flight API call
 const timedWakeFiringSet = new Set<string>();
 const periodCareFiringSet = new Set<string>();
+const periodCareRetryAfter = new Map<string, number>();
 const backgroundReplyFiringSet = new Set<string>();
 // 正在后台生成回复的会话（追问/定时唤醒/经期关心/统一后台回复）。
 // 聊天室挂载时查询它：中途进入也能立刻显示「正在输入」，补上事件错过的缝
@@ -428,7 +429,7 @@ function pollSchedules() {
                 if (remainSec % 10 === 0) console.log(`[FollowUp] Waiting: session=${sched.sessionId}, ${remainSec}s remaining`);
                 continue;
             }
-            if (firingSet.has(sched.sessionId)) continue; // already in-flight
+            if (firingSet.has(sched.sessionId) || backgroundGeneratingSessions.has(sched.sessionId)) continue; // keep due job queued while another reply runs
             console.log(`[FollowUp] Firing now for session=${sched.sessionId}, count=${sched.count}`);
             fireFollowUp(sched); // intentionally not awaited — fire & forget
         }
@@ -444,7 +445,7 @@ function pollTimedWakeSchedules(now: number) {
     const schedules = loadTimedWakeSchedules();
     for (const sched of schedules) {
         if (sched.fireAt > now) continue;
-        if (timedWakeFiringSet.has(sched.id)) continue;
+        if (timedWakeFiringSet.has(sched.id) || backgroundGeneratingSessions.has(sched.sessionId)) continue;
         if (now < scheduledOutboxGraceUntil) continue;
         console.log(`[TimedWake] Firing now for session=${sched.sessionId}`);
         fireTimedWake(sched);
@@ -454,6 +455,9 @@ function pollTimedWakeSchedules(now: number) {
 function pollMenstrualPeriodCare(now: number) {
     if (now - lastPeriodCarePollAt < PERIOD_CARE_POLL_INTERVAL_MS) return;
     lastPeriodCarePollAt = now;
+    for (const [key, until] of periodCareRetryAfter) {
+        if (until <= now) periodCareRetryAfter.delete(key);
+    }
 
     const config = loadMenstrualConfig();
     if (!config.periodCareEnabled || config.periodCareCharacterIds.length === 0) return;
@@ -476,9 +480,9 @@ function pollMenstrualPeriodCare(now: number) {
     for (const characterId of selectedIds) {
         if (hasMenstrualPeriodCareTriggered(characterId, event.cycleKey)) continue;
         const session = latestSessionByCharacter.get(characterId);
-        if (!session) continue;
+        if (!session || backgroundGeneratingSessions.has(session.id)) continue;
         const firingKey = `${characterId}:${event.cycleKey}`;
-        if (periodCareFiringSet.has(firingKey)) continue;
+        if (periodCareFiringSet.has(firingKey) || (periodCareRetryAfter.get(firingKey) ?? 0) > now) continue;
         console.log(`[PeriodCare] Firing now for session=${session.id}, cycle=${event.cycleKey}`);
         fireMenstrualPeriodCare({
             sessionId: session.id,
@@ -621,7 +625,7 @@ function pollIdleReconnect(now: number) {
 
     for (const rule of loadIdleReconnectRules()) {
         if (idleReconnectFiringSet.has(rule.id)) continue;
-        if (firingSet.has(rule.sessionId)) continue;
+        if (firingSet.has(rule.sessionId) || backgroundGeneratingSessions.has(rule.sessionId)) continue;
         // 追问链正在管这个会话时不叠加打扰
         if (loadAllFollowUpSchedules().some(sched => sched.sessionId === rule.sessionId)) continue;
 
@@ -703,6 +707,17 @@ async function fireIdleReconnect(rule: IdleReconnectRule, lastUserAt: number) {
             return;
         }
         console.error("[IdleReconnect] Error:", error);
+        // A failed generation must not be retried at every one-minute poll.
+        // Leave the rule and successful-send counter intact; use its existing
+        // persisted suppression field so reloading does not clear the cooldown.
+        const currentRule = loadIdleReconnectRules().find(item => item.id === rule.id);
+        const latestUser = [...loadChatMessages(rule.sessionId)].reverse().find(msg => msg.role === "user");
+        if (currentRule?.sessionId === rule.sessionId && currentRule.characterId === rule.characterId
+            && latestUser && Date.parse(latestUser.createdAt) === lastUserAt) {
+            const delayMs = Math.max(5, currentRule.intervalMinutes) * 60_000;
+            const suppressed = suppressIdleReconnectUntil(currentRule.id, Date.now() + delayMs);
+            if (suppressed) void armIdleReconnectBailout(suppressed);
+        }
         window.dispatchEvent(new CustomEvent("followup-fired", { detail: { sessionId: rule.sessionId } }));
     } finally {
         finishBackgroundApiRun(rule.sessionId, backgroundController);
@@ -848,6 +863,8 @@ async function fireMenstrualPeriodCare(input: {
             return;
         }
         console.error("[PeriodCare] Error:", error);
+        // A transient provider failure should not generate a new paid attempt every minute.
+        periodCareRetryAfter.set(firingKey, Date.now() + 5 * 60_000);
         pushChatMessage({
             sessionId: input.sessionId,
             role: "system",
