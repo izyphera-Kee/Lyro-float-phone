@@ -1845,3 +1845,25 @@
 @media (prefers-reduced-motion: reduce) {
   .story-composer-shortcuts { animation: none; }
 }
+
+/* Keep every story message action reachable on narrow mobile screens. */
+.story-app-shell .story-ctx-menu {
+  left: 50% !important;
+  top: 50% !important;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  width: min(320px, calc(100% - 24px));
+  max-height: calc(100% - 24px);
+  overflow-y: auto;
+}
+.story-app-shell .story-ctx-menu > div:not(.story-ctx-triangle) {
+  display: grid !important;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+}
+.story-app-shell .story-ctx-menu .story-ctx-btn {
+  white-space: normal;
+  font-size: clamp(14px, calc(14px * var(--app-text-scale, 1)), 20px);
+  line-height: 1.35;
+  min-height: 44px;
+}
