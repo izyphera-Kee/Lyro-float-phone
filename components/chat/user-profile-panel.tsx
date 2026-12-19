@@ -872,8 +872,14 @@ function ApiLogViewer({ onBack }: { onBack: () => void }) {
                             </div>
                         ) : (
                         <div className="flex flex-col gap-3">
+                            <div className="menu-desc px-2">缓存命中与 Token 数来自模型接口返回，不代表实际扣费；未返回数据不等于 0 命中。此处仅展示已记录的请求。</div>
                             {visibleLogs.map(log => {
                                 const isOpen = expandedId === log.id;
+                                const cacheRead = log.usage?.cached_input_tokens;
+                                const input = log.usage?.prompt_tokens;
+                                const cacheRate = cacheRead !== undefined && input !== undefined && input > 0 && cacheRead <= input
+                                    ? (100 * cacheRead / input).toFixed(1) + "%" : undefined;
+                                const sourceLabel = log.appId === "story" ? "剧情" : log.appId === "chat" ? "聊天" : log.appId || (log.source === "background" ? "后台任务" : undefined);
                                 return (
                                     <div key={log.id} className="menu-group">
                                         <button
@@ -889,12 +895,13 @@ function ApiLogViewer({ onBack }: { onBack: () => void }) {
                                                     )}
                                                     <span className="menu-label font-semibold">{formatTime(log.timestamp)}</span>
                                                     <span className="menu-desc">{log.messages.length} 条消息</span>
+                                                    {sourceLabel && <span className="menu-desc">{sourceLabel}</span>}
                                                 </div>
                                                 <div className="menu-desc mt-1 flex gap-3 flex-wrap">
                                                     {log.model && <span>Model: {log.model}</span>}
-                                                    {log.usage && (
-                                                        <span>Tokens: {log.usage.prompt_tokens ?? "—"} / {log.usage.completion_tokens ?? "—"} / {log.usage.total_tokens ?? "—"}</span>
-                                                    )}
+                                                    <span>输入 / 输出 Tokens：{input ?? "—"} / {log.usage?.completion_tokens ?? "—"}</span>
+                                                    <span>缓存命中：{cacheRead === undefined ? "未返回数据" : cacheRead.toLocaleString() + (cacheRate ? "（" + cacheRate + "）" : "")}</span>
+                                                    {log.usage?.cache_write_tokens !== undefined && <span>缓存写入：{log.usage.cache_write_tokens.toLocaleString()}</span>}
                                                 </div>
                                             </div>
                                             <div className="menu-right">
