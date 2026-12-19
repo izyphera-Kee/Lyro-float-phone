@@ -1867,3 +1867,7 @@
   line-height: 1.35;
   min-height: 44px;
 }
+
+.story-app-shell .story-ctx-menu .story-ctx-btn:not(.story-ctx-btn-danger) {
+  color: var(--c-story-text, #334155);
+}
