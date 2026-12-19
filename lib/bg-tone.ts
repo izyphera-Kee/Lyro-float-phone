@@ -85,7 +85,7 @@ function firstGradientColor(backgroundImage: string): CssColor | null {
 }
 
 /** 采样图片上部 40% 区域（状态栏所在位置）的平均颜色。 */
-function sampleImageColor(url: string): Promise<RgbColor | null> {
+function readImageColor(url: string): Promise<RgbColor | null> {
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
@@ -96,10 +96,10 @@ function sampleImageColor(url: string): Promise<RgbColor | null> {
       canvas.height = size;
       const ctx = canvas.getContext("2d");
       if (!ctx) { resolve(null); return; }
-      ctx.drawImage(img, 0, 0, size, size);
       const sampleH = Math.round(size * 0.4);
       let data: Uint8ClampedArray;
       try {
+        ctx.drawImage(img, 0, 0, size, size);
         data = ctx.getImageData(0, 0, size, sampleH).data;
       } catch {
         resolve(null);
@@ -121,6 +121,23 @@ function sampleImageColor(url: string): Promise<RgbColor | null> {
     img.onerror = () => resolve(null);
     img.src = url;
   });
+}
+
+// A data URL is immutable. Reuse its tiny sampled color, including any
+// in-flight read, without retaining a growing cache of wallpapers. Mutable
+// remote/blob URLs retain the old behavior, and failed reads can be retried.
+let lastDataImage: { url: string; color: Promise<RgbColor | null> } | null = null;
+function sampleImageColor(url: string): Promise<RgbColor | null> {
+  if (!url.startsWith("data:")) return readImageColor(url);
+  if (lastDataImage?.url === url) return lastDataImage.color;
+  const entry = { url, color: readImageColor(url) };
+  lastDataImage = entry;
+  void entry.color.then(color => {
+    if (!color && lastDataImage === entry) lastDataImage = null;
+  }, () => {
+    if (lastDataImage === entry) lastDataImage = null;
+  });
+  return entry.color;
 }
 
 /** 保留亮度检测 API，供旧调用方使用。 */
@@ -172,11 +189,12 @@ export async function detectElementTone(el: HTMLElement): Promise<"light" | "dar
  * 按优先级查找当前可见的背景元素。
  * 更具体的（如聊天室）优先于更通用的（如 app 外壳）。
  */
-function findBgElements(shell: HTMLElement, activeApp: string | null): HTMLElement[] {
+function* findBgElements(shell: HTMLElement, activeApp: string | null): Generator<HTMLElement> {
   if (!activeApp) {
     // 主页 → 壁纸
     const wallpaper = shell.querySelector(".phone-wallpaper") as HTMLElement | null;
-    return wallpaper ? [wallpaper] : [];
+    if (wallpaper) yield wallpaper;
+    return;
   }
 
   // 按优先级：具体子页面 > app 容器 > workspace 兜底
@@ -191,16 +209,20 @@ function findBgElements(shell: HTMLElement, activeApp: string | null): HTMLEleme
     '.phone-app-pane > *',        // 任何 app 最外层容器（改进 fallback）
   ];
 
-  const found: HTMLElement[] = [];
+  // Stop traversing as soon as the caller has a usable background color.
+  const found = new Set<HTMLElement>();
   for (const sel of selectors) {
     const elements = Array.from(shell.querySelectorAll(sel)) as HTMLElement[];
     for (const el of elements) {
+      if (found.has(el)) continue;
       const style = getComputedStyle(el);
       const visible = style.display !== "none" && style.visibility !== "hidden" && el.getClientRects().length > 0;
-      if (visible && !found.includes(el)) found.push(el);
+      if (visible) {
+        found.add(el);
+        yield el;
+      }
     }
   }
-  return found;
 }
 
 let latestToneUpdate = 0;
@@ -217,15 +239,15 @@ export async function updateStatusBarTone(shell: HTMLElement, activeApp: string 
     color = await detectElementColor(el);
     if (color || updateId !== latestToneUpdate) break;
   }
-  color ||= parseCssColor(getComputedStyle(document.documentElement).getPropertyValue("--c-page-body-bg"));
   if (updateId !== latestToneUpdate) return;
+  color ||= parseCssColor(getComputedStyle(document.documentElement).getPropertyValue("--c-page-body-bg"));
   const resolvedColor = color || { r: 248, g: 247, b: 242 };
   const tone = colorBrightness(resolvedColor) < 128 ? "dark" : "light";
 
-  shell.style.setProperty(
-    "--status-bar-color",
-    tone === "dark" ? "rgba(255,255,255,0.9)" : "#1a1a1a"
-  );
+  const statusColor = tone === "dark" ? "rgba(255,255,255,0.9)" : "#1a1a1a";
+  if (shell.style.getPropertyValue("--status-bar-color") !== statusColor) {
+    shell.style.setProperty("--status-bar-color", statusColor);
+  }
 
   // Drive the browser/PWA status-bar background to follow the actual page color.
   // Chrome/Edge use this meta tag for the Android status bar in standalone/minimal-ui.
@@ -236,6 +258,7 @@ export async function updateStatusBarTone(shell: HTMLElement, activeApp: string 
       meta.name = "theme-color";
       document.head.appendChild(meta);
     }
-    meta.content = toHex(resolvedColor);
+    const themeColor = toHex(resolvedColor);
+    if (meta.content !== themeColor) meta.content = themeColor;
   }
 }
