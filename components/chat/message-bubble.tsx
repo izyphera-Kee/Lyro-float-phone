@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef, useMemo, memo } from "react";
-import { findCustomStickerByName, resolveCustomStickerUrl } from "@/lib/custom-sticker-storage";
+import { loadCustomStickers, resolveCustomStickerUrl } from "@/lib/custom-sticker-storage";
 import { isMediaStoreRef, loadMediaObjectUrl } from "@/lib/media-cache-storage";
 import { getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
 import { ChatMessage, createOrGetSession, loadChatAppSettings, resolveChatCharacterAvatar, resolveMeetingInviteCardConfig, updateMessageMediaStatus, updateMessageMediaData } from "@/lib/chat-storage";
@@ -1660,6 +1660,17 @@ function cacheStickerUrl(key: string, url: string): void {
     }
 }
 
+async function resolveDisplayedStickerUrl(characterId: string, label: string): Promise<string | null> {
+    // Preserve whole-pack map precedence: last resolvable same-name sticker wins.
+    const matches = loadCustomStickers(characterId).filter(sticker => sticker.name === label);
+    for (let index = matches.length - 1; index >= 0; index -= 1) {
+        const sticker = matches[index];
+        const url = sticker.externalUrl || (sticker.assetId ? await resolveCustomStickerUrl(sticker.assetId) : null);
+        if (url) return url;
+    }
+    return null;
+}
+
 function StickerBubble({ msg, characterId }: { msg: ChatMessage; characterId?: string }) {
     const d = msg.mediaData;
     const label = d?.label || "";
@@ -1671,25 +1682,15 @@ function StickerBubble({ msg, characterId }: { msg: ChatMessage; characterId?: s
 
     useEffect(() => {
         if (resolvedUrl || d?.stickerUrl || !label || !characterId) return;
-        const custom = findCustomStickerByName(characterId, label);
-        if (!custom) return;
-        if (custom.externalUrl) {
-            cacheStickerUrl(cacheKey, custom.externalUrl);
-            setResolvedUrl(custom.externalUrl);
-            return;
-        }
-        if (!custom.assetId) return;
-        // Check cache
         const cached = getCachedStickerUrl(cacheKey);
         if (cached) { setResolvedUrl(cached); return; }
-        // Only hit IndexedDB once, then cache
         let cancelled = false;
-        resolveCustomStickerUrl(custom.assetId).then(url => {
+        resolveDisplayedStickerUrl(characterId, label).then(url => {
             if (!cancelled && url) {
                 cacheStickerUrl(cacheKey, url);
                 setResolvedUrl(url);
             }
-        });
+        }).catch(() => { /* Keep the label fallback if a stored asset cannot be read. */ });
         return () => { cancelled = true; };
     }, [label, characterId, d?.stickerUrl]);
 
