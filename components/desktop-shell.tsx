@@ -980,10 +980,26 @@ function useAndroidCaretKeyboardLift() {
         return;
       }
 
-      // Most composers already sit above the keyboard. If the entire field is
-      // clear even without our lift, every caret position is clear as well.
-      // Avoid creating and laying out a text mirror on each input/keyup event.
       const fieldRect = element.getBoundingClientRect();
+      const composer = isCompactComposer(element)
+        ? element.closest<HTMLElement>(".chat-input-bar, .story-composer")
+        : null;
+      if (composer && wrap.contains(composer)) {
+        // The textarea may be clear while its send/emoji/tool buttons are still
+        // behind the IME. Measure the complete composer, including its padding.
+        const composerRect = composer.getBoundingClientRect();
+        const naturalBottom = Math.max(fieldRect.bottom, composerRect.bottom) + currentLift;
+        const neededLift = Math.max(0, naturalBottom + 16 - keyboardTop);
+        // A large-viewport shell can extend below the layout viewport. Allow
+        // the extra lift needed to expose the bar, but keep the text field on
+        // screen if an unusually tall composer cannot fit above the keyboard.
+        const maxLift = Math.max(0, fieldRect.top + currentLift - viewport.offsetTop - 4);
+        applyLift(Math.min(neededLift, maxLift));
+        return;
+      }
+
+      // Other editable fields retain the caret-based avoidance behavior.
+      // Avoid creating a text mirror when the entire field is already clear.
       if (fieldRect.top >= viewport.offsetTop && fieldRect.bottom + currentLift + gap <= keyboardTop) {
         applyLift(0);
         return;
