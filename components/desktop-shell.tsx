@@ -925,28 +925,34 @@ function useAndroidCaretKeyboardLift() {
     if (typeof window === "undefined" || typeof document === "undefined") return;
 
     const root = document.documentElement;
-    if (!/Android/i.test(navigator.userAgent)) {
-      root.style.removeProperty("--mobile-keyboard-lift");
-      return;
-    }
+    // Clear a value left by an older global-lift implementation.
+    root.style.removeProperty("--mobile-keyboard-lift");
+    if (!/Android/i.test(navigator.userAgent)) return;
 
     const mobileMq = window.matchMedia("(max-width: 500px) and (hover: none) and (pointer: coarse)");
     const viewport = window.visualViewport;
     let focusedElement: HTMLElement | null = null;
     let raf = 0;
     let currentLift = 0;
+    let liftedWrap: HTMLElement | null = null;
     let compactFieldObserver: ResizeObserver | null = null;
     const isCompactComposer = (element: HTMLElement) =>
       element instanceof HTMLTextAreaElement && element.matches(".chat-input-textarea, .story-composer textarea");
 
-    const applyLift = (nextLift: number) => {
+    const applyLift = (nextLift: number, wrap: HTMLElement | null = liftedWrap) => {
+      if (wrap !== liftedWrap) {
+        liftedWrap?.style.removeProperty("--mobile-keyboard-lift");
+        liftedWrap = wrap;
+        currentLift = 0;
+      }
+      if (!liftedWrap) return;
       const rounded = Math.max(0, Math.round(nextLift));
-      if (Math.abs(rounded - currentLift) < 2) return;
+      if (rounded === currentLift || (rounded > 0 && currentLift > 0 && Math.abs(rounded - currentLift) < 2)) return;
       currentLift = rounded;
       if (rounded > 0) {
-        root.style.setProperty("--mobile-keyboard-lift", `${rounded}px`);
+        liftedWrap.style.setProperty("--mobile-keyboard-lift", `${rounded}px`);
       } else {
-        root.style.removeProperty("--mobile-keyboard-lift");
+        liftedWrap.style.removeProperty("--mobile-keyboard-lift");
       }
     };
 
@@ -957,6 +963,13 @@ function useAndroidCaretKeyboardLift() {
         applyLift(0);
         return;
       }
+
+      // Only the phone wrapper consumes this value. Keeping it off the root
+      // avoids invalidating unrelated overlays and the rest of the document.
+      const wrap = element.closest<HTMLElement>(".phone-shell-wrap")
+        ?? document.querySelector<HTMLElement>(".phone-shell-wrap");
+      if (wrap !== liftedWrap) applyLift(0, wrap);
+      if (!wrap) return;
 
       const keyboardTop = viewport.offsetTop + viewport.height;
       const keyboardInset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
@@ -1042,6 +1055,7 @@ function useAndroidCaretKeyboardLift() {
       document.removeEventListener("input", handleTextChange, true);
       viewport?.removeEventListener("resize", handleViewportChange);
       viewport?.removeEventListener("scroll", handleViewportChange);
+      liftedWrap?.style.removeProperty("--mobile-keyboard-lift");
       root.style.removeProperty("--mobile-keyboard-lift");
     };
   }, []);

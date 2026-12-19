@@ -1056,6 +1056,14 @@
 
 /* ── Mobile responsive ── */
 
+/* The lift belongs to the wrapper, not its descendant styles. Older engines
+   that ignore @property still use the local custom property normally. */
+@property --mobile-keyboard-lift {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 @media (max-width: 500px) and (hover: none) and (pointer: coarse) {
 
   /* 用户在设置里显式开启「显示系统状态栏」且运行时不在全屏时，控制器才会挂
@@ -1125,7 +1133,10 @@
        让它约等于真实状态栏高度即可铺满。0 = 不上移（iOS 等能全屏的浏览器保持 0）。 */
     margin-top: calc(-1 * var(--status-bar-drop, 0px));
     transform: translate3d(0, calc(-1 * var(--mobile-keyboard-lift, 0px)), 0);
-    transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+    /* The system keyboard already animates the visual viewport. An additional
+       transform transition makes the measured rect lag behind the applied lift,
+       causing overshoot and repeated corrections during keyboard opening. */
+    transition: none;
     will-change: transform;
   }
 
