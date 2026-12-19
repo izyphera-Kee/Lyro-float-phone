@@ -57,9 +57,6 @@ function _loadLogs(key: string): DebugInfo[] {
         return Array.isArray(parsed) ? parsed as DebugInfo[] : [];
     } catch { return []; }
 }
-function _saveLogs(key: string, logs: DebugInfo[]): void {
-    try { kvSet(key, JSON.stringify(logs)); } catch { /* 日志失败不影响主流程 */ }
-}
 
 function truncateForLog(text: string, limit: number): string {
     if (text.length <= limit) return text;
@@ -110,21 +107,23 @@ function truncateEntryForLog(entry: Omit<DebugInfo, "id" | "timestamp">): Omit<D
     };
 }
 
-function trimLogsForStorage(logs: DebugInfo[], maxCount: number, maxSerializedChars: number): DebugInfo[] {
+function serializeLogsForStorage(logs: DebugInfo[], maxCount: number, maxSerializedChars: number): string {
     const candidates = logs.slice(-maxCount);
-    const newestFirst: DebugInfo[] = [];
+    const newestFirst: string[] = [];
     let serializedChars = 2; // []
 
     // 每条只序列化一次，避免超预算时反复 stringify 整个日志环造成主线程卡顿。
     for (let index = candidates.length - 1; index >= 0; index -= 1) {
-        const entryChars = JSON.stringify(candidates[index]).length;
+        const serialized = JSON.stringify(candidates[index]);
+        const entryChars = serialized.length;
         const separatorChars = newestFirst.length > 0 ? 1 : 0;
         if (serializedChars + separatorChars + entryChars > maxSerializedChars) break;
-        newestFirst.push(candidates[index]);
+        newestFirst.push(serialized);
         serializedChars += separatorChars + entryChars;
     }
 
-    return newestFirst.reverse();
+    // Reuse the already serialized entries. Do not stringify the entire ring a second time.
+    return `[${newestFirst.reverse().join(",")}]`;
 }
 
 export function getApiLogs(): DebugInfo[] { return _loadLogs(API_LOGS_KEY); }
@@ -149,6 +148,6 @@ export function pushApiLog(entry: Omit<DebugInfo, "id" | "timestamp">): void {
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             timestamp: new Date().toISOString(),
         });
-        _saveLogs(key, trimLogsForStorage(logs, maxCount, maxSerializedChars));
+        kvSet(key, serializeLogsForStorage(logs, maxCount, maxSerializedChars));
     } catch { /* 日志写入失败不影响主流程 */ }
 }
