@@ -1455,3 +1455,9 @@
 .folder-dots .dot.active {
   background: color-mix(in srgb, var(--c-home-label, #ffffff) 85%, transparent);
 }
+
+/* Use the visible mobile viewport so bottom controls stay above browser chrome. */
+@media (max-width: 500px) and (hover: none) and (pointer: coarse) {
+  :root { --phone-screen-height: 100dvh; }
+  html, body, .app-root, .app-root.splash-root { height: 100dvh; }
+}
