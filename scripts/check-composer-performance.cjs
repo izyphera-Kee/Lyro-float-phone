@@ -19,7 +19,7 @@ async function main() {
   global.requestAnimationFrame=fn=>{frames.set(++serial,fn);return serial;};
   global.cancelAnimationFrame=id=>frames.delete(id);
   const {scheduleTextareaResize}=require('../lib/textarea-autosize.ts');
-  const el={style:{height:'20px'},isConnected:true,get scrollHeight(){measurements++;return 170;}};
+  const el={addEventListener(){},style:{height:'20px'},isConnected:true,get scrollHeight(){measurements++;return 170;}};
   for(let i=0;i<50;i++)scheduleTextareaResize(el,120);
   assert.equal(measurements,0,'input handlers must not synchronously force layout');
   assert.equal(frames.size,1,'many IME events coalesce to one frame');
@@ -28,7 +28,8 @@ async function main() {
   el.isConnected=false;scheduleTextareaResize(el,120);for(const fn of frames.values())fn();frames.clear();
   assert.equal(measurements,1,'leaving the page must not measure a detached input');
   let writes=0, fieldHeight='20px', contentHeight=20;
-  const field={value:'a',clientWidth:200,clientHeight:20,isConnected:true,
+  const compositionEvents=new Map();
+  const field={addEventListener(name,fn){compositionEvents.set(name,fn);},value:'a',clientWidth:200,clientHeight:20,isConnected:true,
     style:{get height(){return fieldHeight;},set height(value){writes++;fieldHeight=value;}},
     get scrollHeight(){return contentHeight;}};
   const resize=()=>{scheduleTextareaResize(field,120);for(const fn of frames.values())fn();frames.clear();};
@@ -44,6 +45,21 @@ async function main() {
   assert.equal(fieldHeight,'20px','deletion must shrink the field');
   writes=0;field.clientWidth=100;resize();
   assert.ok(writes>0,'a changed width must remeasure even with unchanged text');
+  writes=0;
+  scheduleTextareaResize(field,120);
+  compositionEvents.get('compositionstart')();
+  assert.equal(frames.size,0,'starting composition cancels queued layout');
+  for(let i=0;i<20;i++){field.value='ni'+i;resize();}
+  assert.equal(writes,0,'candidate edits must not write height during IME composition');
+  field.value='你好';contentHeight=40;
+  compositionEvents.get('compositionend')();
+  for(const fn of frames.values())fn();frames.clear();
+  assert.equal(fieldHeight,'40px','IME commit resumes resizing');
+  writes=0;compositionEvents.get('input')({isComposing:true});resize();
+  assert.equal(writes,0,'native composing input also defers layout');
+  compositionEvents.get('blur')();
+  assert.equal(frames.size,1,'blur recovers if compositionend is missing');
+  for(const fn of frames.values())fn();frames.clear();
   const {StickerSearchSuggest}=require('../components/chat/sticker-search-suggest.tsx');
   const root=createRoot(document.getElementById('root')), ids=['character'];
   const draw=query=>root.render(React.createElement(StickerSearchSuggest,{query,characterIds:ids,onSend(){},onClose(){}}));
