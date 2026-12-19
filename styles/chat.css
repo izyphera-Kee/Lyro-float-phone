@@ -7424,3 +7424,11 @@
 .chat-history-selection { position: sticky; bottom: 0; z-index: 3; padding: 8px 0; background: var(--c-page-body-bg); }
 
 .chat-quote-classic{display:flex;flex-direction:column;gap:6px;min-width:0;overflow-wrap:anywhere}.chat-quote-classic-preview{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;padding:5px 9px;border-radius:6px;border-left:3px solid currentColor;background:#0001;font-size:.85em;opacity:.85;cursor:pointer}
+
+/* Leave a reachable thumb space below the send controls on mobile. */
+@media (max-width: 500px) and (hover: none) and (pointer: coarse) {
+  .phone-shell .chat-app .chat-room-wrapper > .chat-input-bar:not([data-compact-composer]):not(:where(.story-floating-chat-app *)),
+  .phone-shell .chat-app .chat-room-wrapper[data-imessage-private] > .chat-input-bar[data-compact-composer]:not(:where(.story-floating-chat-app *)) {
+    padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));
+  }
+}
