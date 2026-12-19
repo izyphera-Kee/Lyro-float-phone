@@ -129,10 +129,18 @@ async function buildCheckPhoneManifestMessages(
 
   const userIdentity = resolveUserIdentity(characterId, "checkphone");
   const settings = loadCheckPhoneSettings();
-  const memConfig = loadMemoryConfig();
+  const savedMemConfig = loadMemoryConfig();
+  // Auxiliary app content needs a smaller memory window than normal conversations.
+  // Respect any lower user limit and keep the persisted memory configuration unchanged.
+  const memConfig = {
+    ...savedMemConfig,
+    longTermTokenBudget: Math.min(savedMemConfig.longTermTokenBudget, 4_000),
+    coreMemoryTokenBudget: Math.min(savedMemConfig.coreMemoryTokenBudget, 3_000),
+  };
   const { recentBlocks, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(characterId, "checkphone", {
     userName: userIdentity?.name ?? "用户",
     history: [],
+    tokenBudget: 6_000,
   });
 
   const [memories, coreMemories] = await Promise.all([
@@ -1331,10 +1339,18 @@ async function buildCheckPhoneAppMessages(
 
   const userIdentity = resolveUserIdentity(characterId, "checkphone");
   const settings = loadCheckPhoneSettings();
-  const memConfig = loadMemoryConfig();
+  const savedMemConfig = loadMemoryConfig();
+  // Auxiliary app content needs a smaller memory window than normal conversations.
+  // Respect any lower user limit and keep the persisted memory configuration unchanged.
+  const memConfig = {
+    ...savedMemConfig,
+    longTermTokenBudget: Math.min(savedMemConfig.longTermTokenBudget, 4_000),
+    coreMemoryTokenBudget: Math.min(savedMemConfig.coreMemoryTokenBudget, 3_000),
+  };
   const { recentBlocks, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(characterId, "checkphone", {
     userName: userIdentity?.name ?? "用户",
     history: [],
+    tokenBudget: 6_000,
   });
 
   const [memories, coreMemories] = await Promise.all([

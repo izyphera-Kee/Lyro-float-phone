@@ -30,6 +30,8 @@ type ImageJob = {
 };
 
 const MAX_CONCURRENT_IMAGES = 2;
+const MAX_AUTO_IMAGES_PER_SNAPSHOT = 3;
+const OWNER_SELFIE = /自拍|本人出镜|自己出镜|selfie|self-portrait/i;
 const PERSON_IN_SCENE = /人物|自拍|人像|合照|合影|全身照|半身照|特写|出镜|镜头前|男(?:人|子|孩|生)|女(?:人|子|孩|生)|少女|少年|脸部|人脸|人群|背影|一[位名]人|一个人(?:坐|站|走|躺)|(?:他|她)(?:正|在|坐|站|走|躺|看|穿|拿|靠|倚)|\b(?:selfies?|portraits?|people|persons?|women|woman|men|man|girls?|boys?|faces?|human|model|driver|couple|group photos?)\b/i;
 const scheduled = new Set<string>();
 const queue: Array<{ key: string; run: () => Promise<void> }> = [];
@@ -207,10 +209,10 @@ function drainQueue(): void {
   }
 }
 
-function enqueueJob(snapshot: CheckPhoneSnapshot, job: ImageJob): void {
-  if (job.item.imageMediaRef || job.item.imageGenerationStatus === "generated" || job.item.imageGenerationStatus === "failed") return;
+function enqueueJob(snapshot: CheckPhoneSnapshot, job: ImageJob, manual = false): boolean {
+  if (job.item.imageMediaRef || job.item.imageGenerationStatus === "generated" || (!manual && job.item.imageGenerationStatus === "failed")) return false;
   const key = JSON.stringify([snapshot.id, snapshot.updatedAt, job.collection, job.item.id]);
-  if (scheduled.has(key)) return;
+  if (scheduled.has(key)) return true;
 
   const run = async () => {
     if (!isCurrentSnapshot(snapshot)) return;
@@ -270,6 +272,7 @@ function enqueueJob(snapshot: CheckPhoneSnapshot, job: ImageJob): void {
 
   scheduled.add(key);
   queue.push({ key, run });
+  return true;
 }
 
 /** Queue images only for the app the user has opened; this avoids generating every app at once. */
@@ -277,8 +280,30 @@ export function enqueueCheckPhoneImages(snapshot: CheckPhoneSnapshot): void {
   if (typeof window === "undefined") return;
   const settings = resolveConfiguredImageGenerationSettings(snapshot.characterId, "checkphone");
   if (!settings.enabled) return;
-  for (const job of buildJobs(snapshot)) enqueueJob(snapshot, job);
+  const ownerName = loadCharacters().find((character) => character.id === snapshot.characterId)?.name.trim();
+  const depictsOwner = (job: ImageJob) => Boolean((ownerName && job.scene.includes(ownerName)) || OWNER_SELFIE.test(job.scene));
+  // NPC feeds are always opt-in. Prioritize clear owner portraits, then personal scenery.
+  // Select the same first three slots even after generation succeeds or fails: reopening a snapshot never advances the quota.
+  const autoJobs = buildJobs(snapshot).filter(job => job.personal && (depictsOwner(job) || !PERSON_IN_SCENE.test(job.scene)))
+    .sort((a, b) => Number(depictsOwner(b)) - Number(depictsOwner(a)))
+    .slice(0, MAX_AUTO_IMAGES_PER_SNAPSHOT);
+  for (const job of autoJobs) enqueueJob(snapshot, job);
   drainQueue();
+}
+
+/** An explicit tap may request any single image, including an NPC image or a failed image. */
+export function enqueueCheckPhoneSelectedImage(snapshot: CheckPhoneSnapshot, image: CheckPhoneImageFields): boolean {
+  if (typeof window === "undefined" || !isCurrentSnapshot(snapshot)) return false;
+  const settings = resolveConfiguredImageGenerationSettings(snapshot.characterId, "checkphone");
+  if (!settings.enabled) return false;
+  const jobs = buildJobs(snapshot);
+  const id = (image as Partial<VisualItem>).id;
+  const candidates = id ? jobs.filter(job => job.item.id === id) : [];
+  const job = jobs.find(candidate => candidate.item === image) ?? (candidates.length === 1 ? candidates[0] : undefined);
+  if (!job) return false;
+  const accepted = enqueueJob(snapshot, job, true);
+  if (accepted) drainQueue();
+  return accepted;
 }
 
 export function checkPhoneAppSupportsGeneratedImages(appId: CheckPhoneAppId): boolean {
