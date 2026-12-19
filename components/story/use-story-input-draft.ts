@@ -20,16 +20,13 @@ export function useStoryInputDraft(sessionId: string) {
     return () => clearTimeout(timer);
   }, [draft, flush]);
   useEffect(() => {
-    const viewport = window.visualViewport;
+    // Keyboard/candidate-bar resizes are layout events, not persistence boundaries.
+    // Keep debounced saves plus blur (in the composer), navigation and unmount.
     window.addEventListener("pagehide", flush);
-    window.addEventListener("resize", flush);
-    viewport?.addEventListener("resize", flush);
     document.addEventListener("visibilitychange", flush);
     return () => {
       flush();
       window.removeEventListener("pagehide", flush);
-      window.removeEventListener("resize", flush);
-      viewport?.removeEventListener("resize", flush);
       document.removeEventListener("visibilitychange", flush);
     };
   }, [flush]);
