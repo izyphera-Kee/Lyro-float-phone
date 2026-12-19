@@ -935,6 +935,9 @@ function useAndroidCaretKeyboardLift() {
     let focusedElement: HTMLElement | null = null;
     let raf = 0;
     let currentLift = 0;
+    let compactFieldObserver: ResizeObserver | null = null;
+    const isCompactComposer = (element: HTMLElement) =>
+      element instanceof HTMLTextAreaElement && element.matches(".chat-input-textarea, .story-composer textarea");
 
     const applyLift = (nextLift: number) => {
       const rounded = Math.max(0, Math.round(nextLift));
@@ -987,17 +990,34 @@ function useAndroidCaretKeyboardLift() {
     const handleFocusIn = (event: FocusEvent) => {
       const target = event.target;
       if (!isKeyboardEditableElement(target) || target.closest(".facing-room")) return;
+      compactFieldObserver?.disconnect();
+      compactFieldObserver = null;
       focusedElement = target;
+      // Compact chat/story fields need their outer bounds, not the text caret.
+      // Observe actual size changes (wrapping, attached panels) instead of
+      // forcing a viewport measurement for every composing input/keyup event.
+      if (isCompactComposer(target) && typeof ResizeObserver !== "undefined") {
+        compactFieldObserver = new ResizeObserver(requestUpdate);
+        compactFieldObserver.observe(target);
+        const composer = target.closest(".chat-input-bar, .story-composer");
+        if (composer) compactFieldObserver.observe(composer);
+      }
       requestUpdate();
     };
 
     const handleFocusOut = () => {
+      compactFieldObserver?.disconnect();
+      compactFieldObserver = null;
       focusedElement = null;
       applyLift(0);
     };
 
     const handleCaretMove = () => {
       if (focusedElement) requestUpdate();
+    };
+
+    const handleTextChange = () => {
+      if (focusedElement && !compactFieldObserver) requestUpdate();
     };
 
     const handleViewportChange = () => {
@@ -1007,18 +1027,19 @@ function useAndroidCaretKeyboardLift() {
     document.addEventListener("focusin", handleFocusIn);
     document.addEventListener("focusout", handleFocusOut);
     document.addEventListener("click", handleCaretMove, true);
-    document.addEventListener("keyup", handleCaretMove, true);
-    document.addEventListener("input", handleCaretMove, true);
+    document.addEventListener("keyup", handleTextChange, true);
+    document.addEventListener("input", handleTextChange, true);
     viewport?.addEventListener("resize", handleViewportChange);
     viewport?.addEventListener("scroll", handleViewportChange);
 
     return () => {
       if (raf) window.cancelAnimationFrame(raf);
+      compactFieldObserver?.disconnect();
       document.removeEventListener("focusin", handleFocusIn);
       document.removeEventListener("focusout", handleFocusOut);
       document.removeEventListener("click", handleCaretMove, true);
-      document.removeEventListener("keyup", handleCaretMove, true);
-      document.removeEventListener("input", handleCaretMove, true);
+      document.removeEventListener("keyup", handleTextChange, true);
+      document.removeEventListener("input", handleTextChange, true);
       viewport?.removeEventListener("resize", handleViewportChange);
       viewport?.removeEventListener("scroll", handleViewportChange);
       root.style.removeProperty("--mobile-keyboard-lift");
