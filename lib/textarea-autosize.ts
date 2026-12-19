@@ -1,12 +1,44 @@
-// Coalesce IME input events into one layout measurement per animation frame.
+// Resize after IME commits, with at most one layout measurement per frame.
 const pending = new WeakMap<HTMLTextAreaElement, number>();
 const measured = new WeakMap<HTMLTextAreaElement, { value: string; width: number; height: string; maxHeight: number }>();
+const composition = new WeakMap<HTMLTextAreaElement, { active: boolean; maxHeight: number }>();
+
+function observeComposition(el: HTMLTextAreaElement, maxHeight: number) {
+    const existing = composition.get(el);
+    if (existing) { existing.maxHeight = maxHeight; return existing; }
+    const state = { active: false, maxHeight };
+    composition.set(el, state);
+    const start = () => {
+        state.active = true;
+        const frame = pending.get(el);
+        if (frame !== undefined) cancelAnimationFrame(frame);
+        pending.delete(el);
+    };
+    const finish = () => {
+        state.active = false;
+        scheduleTextareaResize(el, state.maxHeight);
+    };
+    // Bound to the element, so detached composers and their listeners can be collected.
+    el.addEventListener("compositionstart", start);
+    el.addEventListener("compositionend", finish);
+    el.addEventListener("input", event => {
+        if ((event as InputEvent).isComposing) start();
+    });
+    el.addEventListener("blur", () => { if (state.active) finish(); });
+    return state;
+}
+
 export function scheduleTextareaResize(el: HTMLTextAreaElement, maxHeight: number) {
-    const previous = pending.get(el);
-    if (previous !== undefined) cancelAnimationFrame(previous);
+    const state = observeComposition(el, maxHeight);
+    const previousFrame = pending.get(el);
+    if (previousFrame !== undefined) cancelAnimationFrame(previousFrame);
+    pending.delete(el);
+    // Changing height while a Chinese/Japanese IME replaces its preedit text
+    // forces layout on every candidate update. Keep native composition untouched.
+    if (state.active) return;
     pending.set(el, requestAnimationFrame(() => {
         pending.delete(el);
-        if (!el.isConnected) return;
+        if (!el.isConnected || state.active) return;
         const height = el.style.height;
         const width = el.clientWidth;
         const previous = measured.get(el);
