@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef, useMemo, memo } from "react";
-import { findCustomStickerByName, resolveCustomStickerUrl } from "@/lib/custom-sticker-storage";
+import { loadCustomStickers, resolveCustomStickerUrl } from "@/lib/custom-sticker-storage";
 import { isMediaStoreRef, loadMediaObjectUrl } from "@/lib/media-cache-storage";
 import { getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
 import { ChatMessage, createOrGetSession, loadChatAppSettings, resolveChatCharacterAvatar, resolveMeetingInviteCardConfig, updateMessageMediaStatus, updateMessageMediaData } from "@/lib/chat-storage";
@@ -1626,16 +1626,49 @@ function PokeBubble({ msg, charName, userName }: { msg: ChatMessage; charName?: 
 
 // ── Sticker ─────────────────────────────
 
-// In-memory cache: assetId/name → resolved URL (survives re-renders, cleared on page reload)
+// Retain only a bounded set of recently displayed stickers. Stored assets remain in IndexedDB.
+const STICKER_CACHE_MAX_ENTRIES = 128;
+const STICKER_CACHE_MAX_CHARS = 8 * 1024 * 1024;
 const _stickerUrlCache = new Map<string, string>();
+let stickerCacheChars = 0;
 
-/** Pre-populate sticker cache for a character. Call before rendering messages. */
-export async function prewarmStickerCache(characterId: string): Promise<void> {
-    const { resolveCustomStickerMap } = await import("@/lib/custom-sticker-storage");
-    const map = await resolveCustomStickerMap(characterId);
-    for (const [name, url] of Object.entries(map)) {
-        _stickerUrlCache.set(`${characterId}:${name}`, url);
+function getCachedStickerUrl(key: string): string | undefined {
+    const url = _stickerUrlCache.get(key);
+    if (url !== undefined) {
+        _stickerUrlCache.delete(key);
+        _stickerUrlCache.set(key, url);
     }
+    return url;
+}
+
+function cacheStickerUrl(key: string, url: string): void {
+    const previous = _stickerUrlCache.get(key);
+    if (previous !== undefined) {
+        stickerCacheChars -= previous.length;
+        _stickerUrlCache.delete(key);
+    }
+    // The bubble still displays this URL through its own state; do not retain
+    // an oversized data URL globally after that bubble leaves the screen.
+    if (url.length > STICKER_CACHE_MAX_CHARS) return;
+    _stickerUrlCache.set(key, url);
+    stickerCacheChars += url.length;
+    while (_stickerUrlCache.size > STICKER_CACHE_MAX_ENTRIES || stickerCacheChars > STICKER_CACHE_MAX_CHARS) {
+        const oldest = _stickerUrlCache.keys().next().value;
+        if (oldest === undefined) break;
+        stickerCacheChars -= _stickerUrlCache.get(oldest)!.length;
+        _stickerUrlCache.delete(oldest);
+    }
+}
+
+async function resolveDisplayedStickerUrl(characterId: string, label: string): Promise<string | null> {
+    // Preserve whole-pack map precedence: last resolvable same-name sticker wins.
+    const matches = loadCustomStickers(characterId).filter(sticker => sticker.name === label);
+    for (let index = matches.length - 1; index >= 0; index -= 1) {
+        const sticker = matches[index];
+        const url = sticker.externalUrl || (sticker.assetId ? await resolveCustomStickerUrl(sticker.assetId) : null);
+        if (url) return url;
+    }
+    return null;
 }
 
 function StickerBubble({ msg, characterId }: { msg: ChatMessage; characterId?: string }) {
@@ -1644,30 +1677,20 @@ function StickerBubble({ msg, characterId }: { msg: ChatMessage; characterId?: s
 
     // Check pre-resolved URL or memory cache first
     const cacheKey = `${characterId || ""}:${label}`;
-    const cachedUrl = d?.stickerUrl || _stickerUrlCache.get(cacheKey);
+    const cachedUrl = d?.stickerUrl || getCachedStickerUrl(cacheKey);
     const [resolvedUrl, setResolvedUrl] = useState<string | null>(cachedUrl || null);
 
     useEffect(() => {
         if (resolvedUrl || d?.stickerUrl || !label || !characterId) return;
-        const custom = findCustomStickerByName(characterId, label);
-        if (!custom) return;
-        if (custom.externalUrl) {
-            _stickerUrlCache.set(cacheKey, custom.externalUrl);
-            setResolvedUrl(custom.externalUrl);
-            return;
-        }
-        if (!custom.assetId) return;
-        // Check cache
-        const cached = _stickerUrlCache.get(cacheKey);
+        const cached = getCachedStickerUrl(cacheKey);
         if (cached) { setResolvedUrl(cached); return; }
-        // Only hit IndexedDB once, then cache
         let cancelled = false;
-        resolveCustomStickerUrl(custom.assetId).then(url => {
+        resolveDisplayedStickerUrl(characterId, label).then(url => {
             if (!cancelled && url) {
-                _stickerUrlCache.set(cacheKey, url);
+                cacheStickerUrl(cacheKey, url);
                 setResolvedUrl(url);
             }
-        });
+        }).catch(() => { /* Keep the label fallback if a stored asset cannot be read. */ });
         return () => { cancelled = true; };
     }, [label, characterId, d?.stickerUrl]);
 

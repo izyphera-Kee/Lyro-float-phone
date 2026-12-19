@@ -9,7 +9,7 @@ import { parseAIResponse, type ParsedMessagePart } from "@/lib/rich-message-pars
 import { isKnownStickerLabel } from "@/lib/sticker-data";
 import { translateReasoningText } from "@/lib/reasoning-translate";
 import { resolveChineseThinkingPrompt, withChineseThinkingPrompt } from "@/lib/chinese-thinking-prompt";
-import { MessageBubble, MediaDetailModal, prewarmStickerCache, BilingualTextBlock, isStandaloneHtmlPreviewContent, normalizeTextBubbleContent } from "./message-bubble";
+import { MessageBubble, MediaDetailModal, BilingualTextBlock, isStandaloneHtmlPreviewContent, normalizeTextBubbleContent } from "./message-bubble";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
 import { PhotoInputModal, TextPhotoModal, VoiceRecordModal, RedPacketModal, LocationInputModal, SystemInstructionModal } from "./rich-input-modals";
 import dynamic from "next/dynamic";
@@ -2011,23 +2011,19 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         setEditingOfflineContent("");
         setOfflineTurns(loadChatOfflineTurns(session.id));
 
-        // Prewarm sticker cache for all relevant characters, then load messages
+        // Render the current message window immediately. StickerBubble resolves
+        // only displayed stickers; do not decode every bound pack on room entry.
         const allMsgs = loadChatMessages(session.id);
         const inspectionMessages = inspection ? allMsgs.filter(message => ["user", "assistant"].includes(message.role) && !message.isRetracted && !["tool_call", "tool_result", "memory_write_request"].includes(message.mediaType ?? "")).slice(-20) : allMsgs;
         const msgs = inspection ? inspectionMessages : allMsgs.length > INITIAL_LOAD ? allMsgs.slice(-INITIAL_LOAD) : allMsgs;
         const nextHasMore = !inspection && allMsgs.length > INITIAL_LOAD;
         hasMoreRef.current = nextHasMore;
         setHasMore(nextHasMore);
-        const charIds = session.isGroup && session.participantIds
-            ? session.participantIds
-            : [session.contactId];
-        Promise.all(charIds.map(id => prewarmStickerCache(id))).then(() => {
-            setStickerReady(true);
-            needsInitialScrollRef.current = true;
-            prevMsgCountRef.current = 0;
-            visibleMessagesRef.current = msgs;
-            setMessages(msgs);
-        });
+        setStickerReady(true);
+        needsInitialScrollRef.current = true;
+        prevMsgCountRef.current = 0;
+        visibleMessagesRef.current = msgs;
+        setMessages(msgs);
 
         // If a background generation is still in progress, show loading indicator.
         // Old or expired locks are cleared so the room cannot stay frozen forever.
