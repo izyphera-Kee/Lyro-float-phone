@@ -60,7 +60,7 @@ import {
     type LlmToolDefinition,
 } from "./llm-provider-adapter";
 import { setDebugPromptSnapshot, type DebugPromptSnapshot } from "./debug-store";
-import { extractFinishReason } from "./api-helpers";
+import { extractFinishReason, extractUsage, mergeUsage, type ApiUsage } from "./api-helpers";
 import { fetchLlmPayload } from "./llm-http";
 import { loadMemoryConfig, incrementEventCounter } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
@@ -758,7 +758,7 @@ async function readSseStream(
     providerKind: ChatCompletionStreamResult["providerKind"],
     callbacks?: ChatCompletionStreamCallbacks,
     stripTimestamps = true,
-): Promise<{ content: string; rawResponse: string }> {
+): Promise<{ content: string; rawResponse: string; usage?: ApiUsage }> {
     if (!response.body) throw new ChatEngineError("流式响应没有 body。");
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -766,6 +766,7 @@ async function readSseStream(
     let content = "";
     let rawResponse = "";
     let streamFinished = false;
+    let usage: ApiUsage | undefined;
     // 时间戳剥离器会一直扣住流尾巴的 64 个字符等括号闭合，流结束才吐出来。
     // 要求"所见即模型所写"的调用方（独家特调）把它整个关掉：增量来一个字出一个字，
     // 否则模型在末尾写机括标记行（〔记〕这类）时，整行都压在扣留窗里，看起来像卡死。
@@ -781,6 +782,7 @@ async function readSseStream(
             const detail = typeof record.error === "string" ? record.error : JSON.stringify(record.error);
             throw new ChatEngineError(`API Stream Error: ${detail}`);
         }
+        usage = mergeUsage(usage, parsed);
         const parts = parseProviderStreamDelta(providerKind, parsed);
         if (parts.reasoning) {
             await callbacks?.onReasoningDelta?.(parts.reasoning);
@@ -831,7 +833,7 @@ async function readSseStream(
         content += finalContent;
         await callbacks?.onDelta?.(finalContent);
     }
-    return { content, rawResponse };
+    return { content, rawResponse, usage };
     } finally {
         // Do not await a remote cancel acknowledgement: the server may never close.
         void reader.cancel().catch(() => {});
@@ -895,17 +897,19 @@ export async function sendLLMStreamRequest(
         };
         let streamedContent: string;
         let rawResponse: string;
+        let usage: ApiUsage | undefined;
         if (/application\/json/i.test(response.headers.get("content-type") || "")) {
             // Some gateways ignore stream:true and return a complete JSON reply.
             // Consume that reply instead of paying for a second generation.
             const data = await response.json();
             const parsed = parseProviderResponse(request.providerKind, data);
+            usage = extractUsage(data) ?? parsed.usage;
             streamedContent = parsed.content || "";
             rawResponse = JSON.stringify(data);
             if (parsed.reasoning) await streamLogCallbacks.onReasoningDelta?.(parsed.reasoning);
             if (streamedContent) await streamLogCallbacks.onDelta?.(streamedContent);
         } else {
-            ({ content: streamedContent, rawResponse } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip));
+            ({ content: streamedContent, rawResponse, usage } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip));
         }
         if (!streamedContent.trim()) {
             throw new ChatEngineError("流式响应没有解析到文本增量。");
@@ -926,10 +930,12 @@ export async function sendLLMStreamRequest(
         pushApiLog({
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
+            appId: options?.appId ?? "chat",
             model: config.defaultModel,
             messages: sanitizedMessages,
             rawResponse: rawOutput,
             reasoning: streamedReasoning.trim() || undefined,
+            usage,
         });
 
         if (!options?.skipOutputRegex) {
@@ -1115,10 +1121,11 @@ export async function sendLLMRequest(
         pushApiLog({
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
+            appId: options?.appId ?? "chat",
             model: config.defaultModel,
             messages: sanitizedMessages,
             rawResponse: rawOutput,
-            usage: parsed.usage,
+            usage: extractUsage(data) ?? parsed.usage,
             // 思维链只经 onReasoning 回调透传，之前没进日志；这里单独存一份原文
             reasoning: parsed.reasoning || undefined,
         });
@@ -1246,6 +1253,7 @@ export async function sendLLMToolStreamRequest(
     const contentStripper = createStreamingTimestampStripper();
     const toolDrafts = new Map<number, StreamToolCallDraft>();
     const firedToolCallStarts = new Set<number>();
+    let usage: ApiUsage | undefined;
 
     try {
         const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
@@ -1263,6 +1271,7 @@ export async function sendLLMToolStreamRequest(
         // 不再因单行 JSON Parse error 杀掉整条流（写 APP 大参数时高发）
         const sseParser = createSseJsonParser();
         const handleParsedDelta = async (data: unknown) => {
+            usage = mergeUsage(usage, data);
             {
                     const delta = parseProviderStreamDelta(request.providerKind, data);
                     if (delta.reasoning) {
@@ -1336,10 +1345,12 @@ export async function sendLLMToolStreamRequest(
         pushApiLog({
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
+            appId: options?.appId ?? "chat",
             model: config.defaultModel,
             messages: sanitizedMessages,
             rawResponse: logEntryRaw,
             reasoning: reasoning || undefined,
+            usage,
         });
 
         if (!content && toolCalls.length === 0 && truncatedNames.length === 0) {
@@ -1438,10 +1449,11 @@ export async function sendLLMToolRequest(
         pushApiLog({
             characterName: meta?.characterName,
             ...apiLogChannelFor(options),
+            appId: options?.appId ?? "chat",
             model: config.defaultModel,
             messages: sanitizedMessages,
             rawResponse,
-            usage: parsed.usage,
+            usage: extractUsage(data) ?? parsed.usage,
         });
 
         if (!options?.skipOutputRegex && rawOutput) {

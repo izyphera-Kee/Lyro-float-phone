@@ -15,7 +15,8 @@ import {
     buildSimpleLLMRequest,
     describeEmptyLLMResponse,
     extractFinishReason,
-    extractUsage,
+    mergeUsage,
+    type ApiUsage,
     isTruncationFinishReason,
     simpleLLMCall,
     stripHallucinatedTimestamps,
@@ -52,7 +53,7 @@ async function simpleLLMStreamCall(
     let reasoning = "";
     let started = false;
     let finishReason: string | undefined;
-    let usage: ReturnType<typeof extractUsage>;
+    let usage: ApiUsage | undefined;
 
     const handleChunk = (parsed: unknown) => {
         const delta = parseProviderStreamDelta(request.providerKind, parsed);
@@ -67,7 +68,7 @@ async function simpleLLMStreamCall(
         if (parsed && typeof parsed === "object") {
             const chunk = parsed as Record<string, unknown>;
             finishReason = extractFinishReason(chunk) ?? anthropicStopReason(chunk) ?? finishReason;
-            usage = extractUsage(chunk) ?? usage;
+            usage = mergeUsage(usage, chunk);
         }
     };
 
