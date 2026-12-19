@@ -1871,3 +1871,10 @@
 .story-app-shell .story-ctx-menu .story-ctx-btn:not(.story-ctx-btn-danger) {
   color: var(--c-story-text, #334155);
 }
+
+/* Keep the story send button comfortably above the mobile bottom edge. */
+@media (max-width: 500px) and (hover: none) and (pointer: coarse) {
+  .phone-shell .story-app-shell .story-composer {
+    padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));
+  }
+}
