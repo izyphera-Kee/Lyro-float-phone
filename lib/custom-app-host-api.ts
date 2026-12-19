@@ -2711,7 +2711,21 @@ function customAppHostActionNeedsSettingsStorage(actionType: string): boolean {
     || actionType === "world.activate";
 }
 
+let customAppTasksRunning = false;
+
+// Timer and focus events can overlap while a task awaits an API response.
+// A second runner must not retain its own stale list of pending tasks.
 export async function runDueCustomAppTasks(onNotice?: HostNotice): Promise<number> {
+  if (customAppTasksRunning) return 0;
+  customAppTasksRunning = true;
+  try {
+    return await runDueCustomAppTasksOnce(onNotice);
+  } finally {
+    customAppTasksRunning = false;
+  }
+}
+
+async function runDueCustomAppTasksOnce(onNotice?: HostNotice): Promise<number> {
   await hydrateKvDb();
   const now = Date.now();
   const apps = new Map(loadInstalledCustomApps().map(app => [app.id, app]));
@@ -2720,7 +2734,12 @@ export async function runDueCustomAppTasks(onNotice?: HostNotice): Promise<numbe
   if (due.length === 0) return 0;
 
   let executed = 0;
-  for (const task of due) {
+  for (const queuedTask of due) {
+    // A previous task/callback may have cancelled, rescheduled or completed this
+    // task while the runner was awaiting. Use its current action and status.
+    tasks = loadCustomAppTasks();
+    const task = tasks.find(item => item.id === queuedTask.id && item.appId === queuedTask.appId);
+    if (!task || task.status !== "pending" || new Date(task.runAt).getTime() > now) continue;
     const app = apps.get(task.appId);
     const startedAt = new Date().toISOString();
     tasks = tasks.map(item => item.id === task.id && item.appId === task.appId
