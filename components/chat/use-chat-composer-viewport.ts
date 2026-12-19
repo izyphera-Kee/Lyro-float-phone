@@ -21,9 +21,20 @@ export function useChatComposerViewport(ref: RefObject<HTMLElement | null>, enab
       const headerHeight = header ? header.getBoundingClientRect().height / scale : 0;
       set("--chat-composer-limit", Math.min(visible.height * .5, Math.max(0, visible.top + visible.height - headerHeight)));
       set("--chat-composer-bottom", room.clientHeight - visible.top - visible.height);
-      if (headerHeight > 0) room.style.setProperty("--chat-composer-header-height", `${Math.round(headerHeight)}px`);
+      if (headerHeight > 0) {
+        const next = `${Math.round(headerHeight)}px`;
+        if (room.style.getPropertyValue("--chat-composer-header-height") !== next)
+          room.style.setProperty("--chat-composer-header-height", next);
+      }
     };
     const schedule = () => { if (!frame) frame = window.requestAnimationFrame(measure); };
+    // A scroll inside the message list or a textarea does not move the room's
+    // visible bounds. Only the page or a scrolling ancestor can move them.
+    const handleAncestorScroll = (event: Event) => {
+      const target = event.target;
+      if (target === window || target === document
+        || (target instanceof Element && target.contains(room))) schedule();
+    };
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(schedule);
     for (let node: HTMLElement | null = room; node; node = node.parentElement) observer?.observe(node);
     const header = room.querySelector<HTMLElement>(":scope > .page-header");
@@ -31,11 +42,11 @@ export function useChatComposerViewport(ref: RefObject<HTMLElement | null>, enab
     const viewport = window.visualViewport;
     measure();
     window.addEventListener("resize", schedule); window.addEventListener("orientationchange", schedule);window.addEventListener("pageshow", schedule);
-    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("scroll", handleAncestorScroll, true);
     viewport?.addEventListener("resize", schedule); viewport?.addEventListener("scroll", schedule);
     return () => {
       window.cancelAnimationFrame(frame); observer?.disconnect();
-      window.removeEventListener("resize", schedule);window.removeEventListener("orientationchange", schedule);window.removeEventListener("pageshow", schedule);window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);window.removeEventListener("orientationchange", schedule);window.removeEventListener("pageshow", schedule);window.removeEventListener("scroll", handleAncestorScroll, true);
       viewport?.removeEventListener("resize", schedule);viewport?.removeEventListener("scroll", schedule);
       composer.style.removeProperty("--chat-composer-limit");composer.style.removeProperty("--chat-composer-bottom");room.style.removeProperty("--chat-composer-header-height");
     };
