@@ -150,7 +150,7 @@ async function updateImageItem(
       };
     },
   );
-  if (changed && isCurrentSnapshot(snapshot)) dispatchImageUpdate(snapshot);
+  if (isCurrentSnapshot(snapshot)) dispatchImageUpdate(snapshot);
   return changed;
 }
 
@@ -214,12 +214,27 @@ function enqueueJob(snapshot: CheckPhoneSnapshot, job: ImageJob, manual = false)
   const key = JSON.stringify([snapshot.id, snapshot.updatedAt, job.collection, job.item.id]);
   if (scheduled.has(key)) return true;
 
-  const run = async () => {
+  const processImage = async () => {
     if (!isCurrentSnapshot(snapshot)) return;
     const settings = resolveConfiguredImageGenerationSettings(snapshot.characterId, "checkphone");
     if (!settings.enabled) return;
 
     const initialStatus = job.item.imageGenerationStatus;
+    // A pending item is an observer, never a new paid request. With the
+    // origin lock held, a still-pending record has lost its original page.
+    if (initialStatus === "pending") {
+      if (typeof navigator === "undefined" || !navigator.locks) {
+        // No cross-tab lock: let the other page finish before offering a manual retry.
+        await new Promise<void>(resolve => setTimeout(resolve, 8 * 60_000));
+      }
+      if (isCurrentSnapshot(snapshot)) {
+        await updateImageItem(snapshot, job.collection, job.item.id, "pending", {
+          imageGenerationStatus: "failed",
+          imageGenerationError: "上次生成中断，请确认后再手动重试。",
+        });
+      }
+      return;
+    }
     if (!await updateImageItem(snapshot, job.collection, job.item.id, initialStatus, {
       imageGenerationStatus: "pending",
       imageGenerationError: undefined,
@@ -270,8 +285,23 @@ function enqueueJob(snapshot: CheckPhoneSnapshot, job: ImageJob, manual = false)
     });
   };
 
+  const run = async () => {
+    if (typeof navigator !== "undefined" && navigator.locks) {
+      // Wait for the original tab to persist the result, then re-read it
+      // through the atomic status check. Closing a tab releases its lock.
+      await navigator.locks.request("float:checkphone:" + key, processImage);
+    } else {
+      await processImage();
+    }
+  };
   scheduled.add(key);
-  queue.push({ key, run });
+  // Observers must never occupy either of the two paid generation slots.
+  if (job.item.imageGenerationStatus === "pending") {
+    void run().catch(error => console.warn("[CheckPhoneImages] pending image:", error))
+      .finally(() => scheduled.delete(key));
+  } else {
+    queue.push({ key, run });
+  }
   return true;
 }
 
@@ -284,10 +314,15 @@ export function enqueueCheckPhoneImages(snapshot: CheckPhoneSnapshot): void {
   const depictsOwner = (job: ImageJob) => Boolean((ownerName && job.scene.includes(ownerName)) || OWNER_SELFIE.test(job.scene));
   // NPC feeds are always opt-in. Prioritize clear owner portraits, then personal scenery.
   // Select the same first three slots even after generation succeeds or fails: reopening a snapshot never advances the quota.
-  const autoJobs = buildJobs(snapshot).filter(job => job.personal && (depictsOwner(job) || !PERSON_IN_SCENE.test(job.scene)))
+  const jobs = buildJobs(snapshot);
+  const autoJobs = jobs.filter(job => job.personal && (depictsOwner(job) || !PERSON_IN_SCENE.test(job.scene)))
     .sort((a, b) => Number(depictsOwner(b)) - Number(depictsOwner(a)))
     .slice(0, MAX_AUTO_IMAGES_PER_SNAPSHOT);
   for (const job of autoJobs) enqueueJob(snapshot, job);
+  // Also observe manual jobs outside the three auto slots without resending.
+  for (const job of jobs) {
+    if (job.item.imageGenerationStatus === "pending") enqueueJob(snapshot, job);
+  }
   drainQueue();
 }
 

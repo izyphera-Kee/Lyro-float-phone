@@ -712,27 +712,42 @@ function parseSseEvents(buffer: string): { events: string[]; rest: string } {
 }
 
 function createStreamingTimestampStripper() {
-    const tailLength = 64;
+    // Only hold a possible timestamp, not the first 64 characters of every reply.
     let pending = "";
-    return {
-        push(text: string): string {
-            pending += text;
-            if (pending.length <= tailLength) return "";
-            let emitEnd = pending.length - tailLength;
-            const nearbyParen = pending.lastIndexOf("(", emitEnd);
-            if (nearbyParen >= Math.max(0, emitEnd - tailLength)) {
-                emitEnd = nearbyParen;
+    let trimSpace = false;
+    function consume(text: string, final: boolean): string {
+        const input = pending + text;
+        pending = "";
+        let start = 0;
+        if (trimSpace) {
+            start = input.search(/\S/);
+            if (start < 0) return "";
+            trimSpace = false;
+        }
+        let end = input.length;
+        if (!final) {
+            const open = Math.max(input.lastIndexOf("("), input.lastIndexOf("（"));
+            if (open >= start) {
+                const tail = input.slice(open + 1);
+                if (!/[)）]/.test(tail) && tail.length < 256 &&
+                    (/^\d{1,4}(?:-|$)/.test(tail) ||
+                     (input[open] === "(" && ("systemtime".startsWith(tail.toLowerCase().replace(/\s/g, "")) || /^system\s*time\s*[:：]/i.test(tail))) ||
+                     !tail)) {
+                    end = open;
+                    pending = input.slice(open);
+                }
             }
-            if (emitEnd <= 0) return "";
-            const emit = pending.slice(0, emitEnd);
-            pending = pending.slice(emitEnd);
-            return stripHallucinatedTimestamps(emit);
-        },
-        flush(): string {
-            const emit = stripHallucinatedTimestamps(pending);
-            pending = "";
-            return emit;
-        },
+        }
+        const ready = input.slice(start, end);
+        const result = stripHallucinatedTimestamps(ready);
+        if (!final && !pending && result.length < ready.length) {
+            trimSpace = /(?:[（(]\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?(?:\s+[^)）]*)?[)）]|\(system\s*time\s*[:：][^)]*\))\s*$/i.test(ready);
+        }
+        return result;
+    }
+    return {
+        push: (text: string) => consume(text, false),
+        flush: () => consume("", true),
     };
 }
 
@@ -767,7 +782,7 @@ async function readSseStream(
     let rawResponse = "";
     let streamFinished = false;
     let usage: ApiUsage | undefined;
-    // 时间戳剥离器会一直扣住流尾巴的 64 个字符等括号闭合，流结束才吐出来。
+    // 普通流只暂存可疑时间戳前缀。
     // 要求"所见即模型所写"的调用方（独家特调）把它整个关掉：增量来一个字出一个字，
     // 否则模型在末尾写机括标记行（〔记〕这类）时，整行都压在扣留窗里，看起来像卡死。
     const contentStripper = stripTimestamps
@@ -851,6 +866,7 @@ export async function sendLLMStreamRequest(
         skipOutputRegex?: boolean;
         /** 不剥幻觉时间戳：流式增量原样直出（不扣尾巴），落库文本与流出的一字不差 */
         skipTimestampStrip?: boolean;
+        onRequestStart?: () => void;
         includeReasoning?: boolean;
         appId?: string;
         appTags?: string[];
@@ -879,6 +895,7 @@ export async function sendLLMStreamRequest(
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
     try {
+        options?.onRequestStart?.();
         const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
         if (!response.ok) {
             const errorText = await response.text();
@@ -988,6 +1005,7 @@ export async function sendLLMRequestPreferStream(
     let reasoning = "";
     try {
         const result = await sendLLMStreamRequest(config, preset, messages, regexes, meta, {
+            onRequestStart: options?.onRequestStart,
             skipOutputRegex: options?.skipOutputRegex,
             includeReasoning: options?.includeReasoning,
             appId: options?.appId,
@@ -1023,6 +1041,7 @@ export async function sendLLMRequest(
     options?: {
         skipOutputRegex?: boolean;
         includeReasoning?: boolean;
+        onRequestStart?: () => void;
         /** 供调用方捕获模型思维链（reasoning）内容，不影响返回文本 */
         onReasoning?: (text: string) => void;
         appId?: string;
@@ -1075,6 +1094,7 @@ export async function sendLLMRequest(
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
     try {
+        options?.onRequestStart?.();
         const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
 
         if (!response.ok) {
@@ -1306,25 +1326,38 @@ export async function sendLLMToolStreamRequest(
                     }
             }
         };
-        while (true) {
-            const { value, done } = await reader.read();
-            if (done) break;
-            buffer += decoder.decode(value, { stream: true });
-            const parsed = parseSseEvents(buffer);
-            buffer = parsed.rest;
-            for (const event of parsed.events) {
-                if (rawResponse.length < 65_536) rawResponse += `${event}\n`;
-                for (const data of sseParser.pushEvent(event)) {
+        try {
+            stream: while (true) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const parsed = parseSseEvents(buffer);
+                buffer = parsed.rest;
+                for (const event of parsed.events) {
+                    if (rawResponse.length < 65_536) rawResponse += `${event}\n`;
+                    for (const data of sseParser.pushEvent(event)) {
+                        await handleParsedDelta(data);
+                        if ((data as {type?: string} | null)?.type === "message_stop") {
+                            buffer = "";
+                            break stream;
+                        }
+                    }
+                    if (event.split("\n").some(line => /^data:\s*\[DONE\]\s*$/.test(line))) {
+                        buffer = "";
+                        break stream;
+                    }
+                }
+            }
+
+            if (buffer.trim()) {
+                if (rawResponse.length < 65_536) rawResponse += buffer.trim();
+                for (const data of sseParser.pushEvent(buffer)) {
                     await handleParsedDelta(data);
                 }
             }
-        }
-
-        if (buffer.trim()) {
-            if (rawResponse.length < 65_536) rawResponse += buffer.trim();
-            for (const data of sseParser.pushEvent(buffer)) {
-                await handleParsedDelta(data);
-            }
+        } finally {
+            void reader.cancel().catch(() => {});
+            reader.releaseLock();
         }
         for (const data of sseParser.flush()) {
             await handleParsedDelta(data);
