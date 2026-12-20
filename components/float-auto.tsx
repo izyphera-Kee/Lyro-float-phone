@@ -9,16 +9,24 @@ function enabled() {
   try { return localStorage.getItem("float.link.save.v3") === "1" && localStorage.getItem("float.link.parked.v1") !== "1"; }
   catch { return false; }
 }
-function quiet(leaving=false) {
-  if (!enabled() || !navigator.onLine || (!leaving && document.hidden) ||
-      document.querySelector("[data-progress-check]") ||
-      (!leaving && document.activeElement?.matches('input,textarea,select,[contenteditable],iframe')) ||
-      document.querySelector('[role="dialog"],[data-ui="modal"],.incoming-call-bar,[data-state="generating"]') ||
-      [...document.querySelectorAll("audio,video")].some(m => !(m as HTMLMediaElement).paused)) return false;
-  return !isChatHandoffBusy() && !isStoryHandoffBusy() && !isFollowUpHandoffBusy() && !kvKeysWithPrefix("chat-generating:").some(key => {
-    try { return Date.now() - Number(JSON.parse(kvGet(key) || "{}").startedAt) < 300000; }
-    catch { return false; }
-  });
+function blockedBy(leaving=false):string {
+  if(!navigator.onLine)return "等待联网后保存。";
+  if((!leaving && document.hidden) || document.querySelector("[data-progress-check]"))return "等待回到 Float 后保存。";
+  if(!leaving && document.activeElement?.matches('input,textarea,select,[contenteditable],iframe'))return "输入框仍打开，收起键盘回到桌面后再保存。";
+  if([...document.querySelectorAll('[role="dialog"],[data-ui="modal"],.incoming-call-bar,[data-state="generating"]')].some(e=>e.getClientRects().length))
+    return "正在等待弹窗关闭、通话或生成结束。";
+  if([...document.querySelectorAll<HTMLMediaElement>("audio,video")].some(m=>!m.paused && !m.ended && !(m.muted && m.loop)))
+    return "正在播放声音或视频，暂停后再保存。";
+  if(isChatHandoffBusy() || isStoryHandoffBusy() || isFollowUpHandoffBusy() || kvKeysWithPrefix("chat-generating:").some(key=>{
+    try{return Date.now()-Number(JSON.parse(kvGet(key)||"{}").startedAt)<300000;}catch{return false;}
+  }))return "正在等待聊天、剧情或后台回复完成。";
+  return "";
+}
+function note(value:string){
+  try{
+    if(!value)localStorage.removeItem("float.link.note.v4");
+    else if(localStorage.getItem("float.link.note.v4")!==value)localStorage.setItem("float.link.note.v4",value);
+  }catch{}
 }
 
 // Debounce in the foreground. No database work, network calls or React renders per keystroke.
@@ -56,18 +64,24 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
     async function start(leaving:boolean){
       const {blocked,app,eligible}=active.current;
       if(running || !dirty || disposed || !enabled())return;
-      if(blocked || (app && !eligible && !leaving) || !quiet(leaving)){schedule();return;}
+      const reason=blocked?"等待通话、桌面编辑或插件任务结束。":(app && !eligible && !leaving)?"回到 Float 桌面后再保存。":blockedBy(leaving);
+      if(reason){note(reason);schedule();return;}
       if(!leaving && Date.now()-last<45000){schedule(45000-(Date.now()-last));return;}
       running=true;
+      let reasonIfFailed="自动保存未确认，请点「立即保存进度」核对。";
       try{
         await navigator.locks.request("ai-phone-cloud-backup-v1",{ifAvailable:true},async lock=>{
-          if(!lock || disposed)return;
+          if(disposed)return;
+          if(!lock){note("正在等待云备份或恢复完成。");return;}
           const tabs=(await navigator.locks.query?.())?.held?.filter(l=>l.name==="float-live-v2");
-          if(disposed || (tabs && tabs.length!==1) || active.current.blocked || !quiet(leaving))return;
+          if(disposed || !enabled())return;
+          if(tabs && tabs.length>1){note("本机有多个 Float 窗口，请只留一个。");return;}
+          if(active.current.blocked || blockedBy(leaving))return;
+          note("上次尝试保存时还未完成。请留在桌面稍候，或点「立即保存进度」。");
           const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
           dirty=false;
-          const w=new Worker("/float-idle.mjs?v=31",{type:"module"});job=w;
-          type Result={away?:boolean;failed?:boolean;retry?:boolean;at?:number;omitted?:number};
+          const w=new Worker("/float-idle.mjs?v=41",{type:"module"});job=w;
+          type Result={away?:boolean;failed?:boolean;reason?:string;retry?:boolean;at?:number;omitted?:number;reasons?:Record<string,number>};
           const result=await new Promise<Result>(done=>{
             w.onmessage=e=>done(e.data);
             w.onerror=()=>done({failed:true});
@@ -75,17 +89,19 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
             w.postMessage({pending});
           });
           if(disposed)return;
-          if(result.away){localStorage.setItem("float.link.parked.v1","1");location.replace("/float-link.html");return;}
-          if(result.retry){dirty=true;return;}
+          if(result.away){localStorage.setItem("float.link.parked.v1","1");location.replace("/?review=local");return;}
+          if(result.retry){dirty=true;note('有新操作或其他任务，空闲后再试。');return;}
+          if(result.reason)reasonIfFailed=result.reason;
           if(!result.at || result.failed)throw Error("save");
-          last=Date.now();
+          last=Date.now();note("");
           localStorage.setItem("float.link.at.v3",String(result.at));
           localStorage.setItem("float.link.omit.v3",String(result.omitted||0));
+          localStorage.setItem("float.link.counts.v4",JSON.stringify(result.reasons||{}));
           localStorage.removeItem("float.link.error.v3");
           if(!dirty)message("已保存接续进度"+(result.omitted?" · 部分内容跳过":""));
         });
       }catch{
-        dirty=true;last=Date.now();
+        dirty=true;last=Date.now();note(reasonIfFailed);
         try{localStorage.setItem("float.link.error.v3","1");}catch{}
         message("本次保存未确认，联网后重试");
       }finally{
