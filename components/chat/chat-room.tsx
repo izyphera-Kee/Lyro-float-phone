@@ -790,6 +790,8 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     const latestText = useRef("");
     const composing = useRef(false);
     const [hasText, setHasText] = useState(false);
+    const filledRef = useRef(false);
+    const suggestionsActive = useRef(false);
     const [suggestText, setSuggestText] = useState("");
     const suggestionTimer = useRef<number | undefined>(undefined);
     useEffect(() => () => window.clearTimeout(suggestionTimer.current), []);
@@ -815,12 +817,29 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     }, []);
     const recordInput = useCallback((text: string, inComposition = false) => {
         latestText.current = text;
-        const filled = Boolean(text.trim());
-        setHasText(filled);
-        window.clearTimeout(suggestionTimer.current);
-        if (inComposition) return;
-        if (filled) suggestionTimer.current = window.setTimeout(() => setSuggestText(latestText.current), 150);
-        else setSuggestText("");
+        const filled = /\S/.test(text);
+        if (filledRef.current !== filled) {
+            filledRef.current = filled;
+            setHasText(filled);
+        }
+        if (suggestionTimer.current !== undefined) {
+            window.clearTimeout(suggestionTimer.current);
+            suggestionTimer.current = undefined;
+        }
+        // A long draft is not a sticker query. Keep the picker available but
+        // avoid mounting and rebuilding its pack index for every IME commit.
+        if (!filled || text.length > 32 || inComposition) {
+            if (suggestionsActive.current) {
+                suggestionsActive.current = false;
+                setSuggestText("");
+            }
+            return;
+        }
+        suggestionTimer.current = window.setTimeout(() => {
+            suggestionTimer.current = undefined;
+            suggestionsActive.current = true;
+            setSuggestText(latestText.current);
+        }, 150);
     }, []);
     const setInputText = useCallback((text: string) => {
         const field = textareaRef.current;
@@ -829,7 +848,10 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     }, [recordInput]);
 
     const resetTextareaHeight = () => {
-        if (textareaRef.current) textareaRef.current.style.height = "auto";
+        if (textareaRef.current) {
+            textareaRef.current.style.height = "auto";
+            if (textareaRef.current.style.getPropertyValue("field-sizing") === "fixed") scheduleTextareaResize(textareaRef.current, 120);
+        }
     };
 
     const appendText = useCallback((text: string, options?: { focus?: boolean }) => {
@@ -951,22 +973,21 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
             <textarea
                 ref={attachInput}
                 rows={1}
-                onCompositionStart={() => {
+                onCompositionStart={e => {
                     composing.current = true;
-                    window.clearTimeout(suggestionTimer.current);
-                    setSuggestClosed(true);
+                    recordInput(e.currentTarget.value, true);
                 }}
                 onCompositionEnd={e => {
                     composing.current = false;
                     recordInput(e.currentTarget.value);
-                    setSuggestClosed(document.activeElement !== e.currentTarget);
+                    if (suggestClosed && document.activeElement === e.currentTarget) setSuggestClosed(false);
                     scheduleTextareaResize(e.currentTarget, isIMessage ? 72 : 120);
                 }}
                 onInput={e => {
                     const active = composing.current || (e.nativeEvent as InputEvent).isComposing;
                     recordInput(e.currentTarget.value, active);
                     if (!active) {
-                        setSuggestClosed(false);
+                        if (suggestClosed) setSuggestClosed(false);
                         scheduleTextareaResize(e.currentTarget, isIMessage ? 72 : 120);
                     }
                 }}
@@ -1160,7 +1181,10 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     }, []);
 
     const resetTextareaHeight = () => {
-        if (textareaRef.current) textareaRef.current.style.height = "auto";
+        if (textareaRef.current) {
+            textareaRef.current.style.height = "auto";
+            if (textareaRef.current.style.getPropertyValue("field-sizing") === "fixed") scheduleTextareaResize(textareaRef.current, 120);
+        }
     };
 
     const resizeTextarea = useCallback(() => {
