@@ -42,8 +42,11 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
   }, [query]);
 
   // ── 加载自定义贴纸（按会话角色绑定的包），解析出 name → url ──
-  const [customItems, setCustomItems] = useState<StickerSearchItem[]>([]);
-  useEffect(() => {
+  // Mounts can be short-lived during IME composition. Don't read the pack
+  // store or build the index until the first settled query in this mount.
+  const ready = Boolean(debouncedQuery);
+  const customItems = useMemo<StickerSearchItem[]>(() => {
+      if (!ready) return [];
       const packs = loadStickerPacksForCharacters(characterIds).filter((pack) => pack.stickers.length > 0);
       const items: StickerSearchItem[] = [];
       for (const pack of packs) {
@@ -51,16 +54,16 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
           items.push({ key: `custom:${pack.id}:${sticker.id}`, name: sticker.name, url: sticker.externalUrl, assetId: sticker.assetId });
         }
       }
-      setCustomItems(items);
-  }, [characterIds]);
+      return items;
+  }, [characterIds, ready]);
 
   // ── 内置表情包（emoji 兜底） ──
   const builtinItems = useMemo<StickerSearchItem[]>(
     () =>
-      STICKER_PACKS.flatMap((pack) =>
+      !ready ? [] : STICKER_PACKS.flatMap((pack) =>
         pack.stickers.map((sticker) => ({ key: `builtin:${sticker.name}`, name: sticker.name, emoji: sticker.emoji })),
       ),
-    [],
+    [ready],
   );
 
   // ── 模糊匹配 + 排序（前缀优先，再包含；同名去重，自定义优先） ──
@@ -101,7 +104,7 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
     return () => { cancelled = true; };
   }, [results]);
 
-  if (!debouncedQuery || results.length === 0) return null;
+  if (!debouncedQuery || debouncedQuery !== query.trim() || results.length === 0) return null;
 
   return (
     <div
