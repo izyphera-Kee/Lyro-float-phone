@@ -29,6 +29,17 @@ function observeComposition(el: HTMLTextAreaElement, maxHeight: number) {
 }
 
 export function scheduleTextareaResize(el: HTMLTextAreaElement, maxHeight: number) {
+    // On compatible Android browsers, let the editor grow within the existing
+    // stylesheet min/max heights without a JS layout read on every edit.
+    if (typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)
+        && typeof CSS !== "undefined" && CSS.supports("field-sizing", "content")
+        && el.matches(".chat-input-textarea, .story-composer textarea")) {
+        if (el.style.getPropertyValue("field-sizing") !== "content") {
+            el.style.setProperty("field-sizing", "content");
+        }
+        if (el.style.height && el.style.height !== "auto") el.style.height = "auto";
+        return;
+    }
     const state = observeComposition(el, maxHeight);
     const previousFrame = pending.get(el);
     if (previousFrame !== undefined) cancelAnimationFrame(previousFrame);

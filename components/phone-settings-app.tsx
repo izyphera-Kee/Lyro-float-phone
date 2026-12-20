@@ -104,6 +104,152 @@ const logoutIconStyle = {
     "--icon-color": "var(--c-danger)",
 } as CSSProperties;
 
+// Volatile, opt-in measurements. Never inspect text, key codes, or conversation IDs.
+let typingReport = "";
+let stopTypingProbe: (() => void) | null = null;
+const probeChange = "float-typing-probe-change";
+function publishTypingReport(report: string) {
+    typingReport = report;
+    window.dispatchEvent(new Event(probeChange));
+}
+
+function armTypingProbe() {
+    stopTypingProbe?.();
+    let field: HTMLTextAreaElement | null = null;
+    let frame = 0, started = 0, previous = 0, opening = 0, typing = 0, missed = 0;
+    let events = 0, pending = -1, maxQueue = 0, viewportEvents = 0, longTasks = 0, longest = 0;
+    let low = Infinity, high = 0, maxOffset = 0, clearance: number | null = null;
+    let observer: PerformanceObserver | undefined;
+    const delays: number[] = [];
+    const viewport = window.visualViewport;
+    let timer = window.setTimeout(() => finish(), 120000);
+    function sampleViewport() {
+        if (!viewport) return;
+        low = Math.min(low, viewport.height);
+        high = Math.max(high, viewport.height);
+        maxOffset = Math.max(maxOffset, viewport.offsetTop);
+    }
+    function viewportChanged() { viewportEvents++; sampleViewport(); }
+    function input(event: Event) {
+        if (event.target !== field) return;
+        const now = performance.now();
+        const age = now - event.timeStamp;
+        if (age >= 0 && age < 60000) maxQueue = Math.max(maxQueue, age);
+        if (pending < 0) pending = now;
+        events++;
+    }
+    function tick() {
+        const now = performance.now();
+        const gap = now - previous;
+        if (previous - started < 1000) opening = Math.max(opening, gap);
+        else { typing = Math.max(typing, gap); if (gap >= 50) missed++; }
+        previous = now;
+        if (pending >= 0) { delays.push(now - pending); pending = -1; }
+        if (now - started >= 12000 || !field?.isConnected) { finish(); return; }
+        if (clearance === null && viewport && now - started >= 1200) {
+            const bar = field.closest(".chat-input-bar, .story-composer");
+            if (bar) clearance = Math.round(viewport.height + viewport.offsetTop - bar.getBoundingClientRect().bottom);
+        }
+        frame = requestAnimationFrame(tick);
+    }
+    function focus(event: FocusEvent) {
+        const target = event.target;
+        if (field || !(target instanceof HTMLTextAreaElement) || !target.matches(".chat-input-textarea, .story-composer textarea")) return;
+        field = target;
+        started = previous = performance.now();
+        sampleViewport();
+        clearTimeout(timer);
+        timer = window.setTimeout(finish, 12500);
+        try {
+            if (typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes?.includes("longtask")) {
+                observer = new PerformanceObserver(list => {
+                    for (const entry of list.getEntries()) {
+                        if (entry.startTime < started) continue;
+                        longTasks++; longest = Math.max(longest, entry.duration);
+                    }
+                });
+                observer.observe({ entryTypes: ["longtask"] });
+            }
+        } catch { observer?.disconnect(); observer = undefined; }
+        viewport?.addEventListener("resize", viewportChanged);
+        viewport?.addEventListener("scroll", viewportChanged);
+        document.addEventListener("input", input, true);
+        field.addEventListener("blur", finish);
+        frame = requestAnimationFrame(tick);
+        publishTypingReport("正在测量，连续打字约 12 秒后回到这里查看。");
+    }
+    function finish() {
+        clearTimeout(timer);
+        cancelAnimationFrame(frame);
+        document.removeEventListener("focusin", focus, true);
+        document.removeEventListener("visibilitychange", visibility);
+        window.removeEventListener("pagehide", finish);
+        document.removeEventListener("input", input, true);
+        field?.removeEventListener("blur", finish);
+        viewport?.removeEventListener("resize", viewportChanged);
+        viewport?.removeEventListener("scroll", viewportChanged);
+        observer?.disconnect();
+        stopTypingProbe = null;
+        if (!field) { publishTypingReport("测量已结束，未检测到聊天或剧情输入框。"); return; }
+        delays.sort((a,b) => a-b);
+        const ms = (n: number) => Math.round(n) + "ms";
+        const kind = field.closest(".story-composer") ? "剧情" : "聊天";
+        const mode = document.getElementById("float-light-composer") ? "轻量" : "常规";
+        const size = window.innerWidth + "×" + window.innerHeight;
+        publishTypingReport([
+            kind + " · " + mode + " · " + size + " · " + ((performance.now()-started)/1000).toFixed(1) + "秒",
+            "输入事件 " + events + " 次，最长排队 " + ms(maxQueue),
+            "输入到下一帧 P95 " + (delays.length ? ms(delays[Math.ceil(delays.length*.95)-1]) : "无样本"),
+            "首秒最长帧间隔 " + ms(opening) + "，之后 " + ms(typing),
+            "首秒后 ≥50ms 帧间隔 " + missed + " 次",
+            "主线程长任务 " + (observer ? longTasks + " 次，最长 " + ms(longest) : "设备未提供"),
+            viewport ? "可视高度 " + Math.round(low) + "~" + Math.round(high) + "，偏移 " + Math.round(maxOffset) + "，变化 " + viewportEvents + " 次" : "无视口数据",
+            "功能栏下方余量 " + (clearance === null ? "未采到" : clearance + "px"),
+        ].join("\n"));
+    }
+    function visibility() { if (document.hidden) finish(); }
+    stopTypingProbe = finish;
+    document.addEventListener("focusin", focus, true);
+    document.addEventListener("visibilitychange", visibility);
+    window.addEventListener("pagehide", finish);
+    publishTypingReport("请在两分钟内打开聊天或剧情，点输入框连续打字 12 秒。无需发送，回到设置查看结果。");
+}
+
+function TypingDiagnostics() {
+    const [report, setReport] = useState(typingReport);
+    const [light, setLight] = useState(() => typeof document !== "undefined" && !!document.getElementById("float-light-composer"));
+    useEffect(() => {
+        const refresh = () => setReport(typingReport);
+        window.addEventListener(probeChange, refresh);
+        return () => window.removeEventListener(probeChange, refresh);
+    }, []);
+    const toggleLight = () => {
+        const old = document.getElementById("float-light-composer");
+        if (old) old.remove();
+        else {
+            const style = document.createElement("style");
+            style.id = "float-light-composer";
+            style.textContent = [".chat-input-bar", ".story-composer"].map(bar =>
+                ".phone-shell " + bar + ":focus-within, .phone-shell " + bar + ":focus-within::before, .phone-shell " + bar + ":focus-within::after { -webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important }" +
+                ".phone-shell " + bar + ":focus-within { background:var(--c-page-body-bg,#fff)!important }" +
+                ".phone-shell " + bar + ":focus-within textarea { transition:none!important;box-shadow:none!important }"
+            ).join("\n");
+            document.head.appendChild(style);
+        }
+        setLight(!old);
+    };
+    const action: CSSProperties = { minHeight: 40, borderRadius: 12, padding: "8px 14px", border: "1px solid currentColor", color: "inherit", background: "transparent", font: "inherit" };
+    return <section style={{padding: 16, borderRadius: 18, background: "var(--c-card)", color: "var(--c-text)", fontSize: 14, lineHeight: 1.6}}>
+        <strong>打字流畅度</strong>
+        <div style={{margin: "6px 0 10px"}}>轻量模式在打字时简化输入栏特效，刷新后恢复。诊断只统计本机耗时和尺寸，不读取文字，不上传。</div>
+        <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
+            <button type="button" style={action} aria-pressed={light} disabled={!!stopTypingProbe} onClick={toggleLight}>{light ? "关闭轻量模式" : "开启轻量模式"}</button>
+            <button type="button" style={action} onClick={() => stopTypingProbe ? stopTypingProbe() : armTypingProbe()}>{stopTypingProbe ? "结束测量" : "测一下卡顿"}</button>
+        </div>
+        {report && <div role="status" style={{marginTop:10,whiteSpace:"pre-line",overflowWrap:"anywhere"}}>{report}</div>}
+    </section>;
+}
+
 export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
     const [currentPage, setCurrentPage] = useState<SubPage>("main");
     const [subpageTitle, setSubpageTitle] = useState<string | null>(null);
@@ -388,6 +534,7 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
             <PageShell title={title} onBack={handleBack} rightAction={currentPage !== "main" ? subpageRightActions[currentPage] : undefined} bodyRef={pageBodyRef}>
                 {currentPage === "main" && (
                     <div className="page-menu settings-main-menu">
+                        <TypingDiagnostics />
                         {!selfHostedMode && (
                             <button type="button" className="settings-account-card" onClick={() => setAccountSheetOpen(true)}>
                                 <span className="settings-account-avatar"><GlassIcon name="account" /></span>

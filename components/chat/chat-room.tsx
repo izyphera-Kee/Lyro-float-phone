@@ -785,7 +785,13 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     onSendSticker,
     isIMessage,
 }, ref) {
-    const [inputText, setInputText] = useState("");
+    // Keep the IME's live text in the native field. Only repaint toolbar state
+    // on an empty/non-empty transition, and refresh suggestions after a pause.
+    const latestText = useRef("");
+    const [hasText, setHasText] = useState(false);
+    const [suggestText, setSuggestText] = useState("");
+    const suggestionTimer = useRef<number | undefined>(undefined);
+    useEffect(() => () => window.clearTimeout(suggestionTimer.current), []);
     const composerRef = useRef<HTMLDivElement | null>(null);
     useChatComposerViewport(composerRef, isIMessage === true);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -801,12 +807,23 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     const muteRemainingMs = muteUntilMs > muteNowTick ? muteUntilMs - muteNowTick : 0;
     const inputLocked = isSpectator || muteRemainingMs > 0;
 
+    const setInputText = useCallback((text: string) => {
+        latestText.current = text;
+        const field = textareaRef.current;
+        if (field && field.value !== text) field.value = text;
+        const filled = Boolean(text.trim());
+        setHasText(filled);
+        window.clearTimeout(suggestionTimer.current);
+        if (filled) suggestionTimer.current = window.setTimeout(() => setSuggestText(latestText.current), 150);
+        else setSuggestText("");
+    }, []);
+
     const resetTextareaHeight = () => {
         if (textareaRef.current) textareaRef.current.style.height = "auto";
     };
 
     const appendText = useCallback((text: string, options?: { focus?: boolean }) => {
-        setInputText(prev => prev + text);
+        setInputText(latestText.current + text);
         requestAnimationFrame(() => {
             const ta = textareaRef.current;
             if (!ta) return;
@@ -830,7 +847,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
             onStopGeneration();
             return;
         }
-        const trimmed = inputText.trim();
+        const trimmed = latestText.current.trim();
         if (!trimmed) return;
         if (!onSendText(trimmed)) return;
         setInputText("");
@@ -843,8 +860,8 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
         () => (isGroup ? (stickerCharacterIds || []) : characterId ? [characterId] : []),
         [isGroup, stickerCharacterIds, characterId],
     );
-    const suggestEnabled = !inputLocked && !panelOpen && !suggestClosed && inputText.trim().length > 0;
-    const plusMenuItems = [
+    const suggestEnabled = !inputLocked && !panelOpen && !suggestClosed && hasText && !!suggestText;
+    const plusMenuItems = !showPlusMenu ? [] : [
         ...(isIMessage ? [{icon:<MessageCircle size={22}/>, label:storyEntryEnabled ? "剧情入口" : "线下模式", onClick:onToggleOfflineMode}] : []),
         ...(!isGroup ? [{ icon: <PhoneCall size={22} />, label: "他来查岗", onClick: onReversePhone }] : []),
         { icon: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--c-text)" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><rect x="3" y="3" width="18" height="18" rx="2" ry="2" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" /></svg>, label: "照片墙", onClick: () => onOpenRichModal("photo") },
@@ -868,7 +885,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
         })),
     ];
 
-    const showSend = Boolean(inputText.trim()) || isGenerating;
+    const showSend = hasText || isGenerating;
     const Entry = isIMessage ? "div" : Fragment;
     const Panels = isIMessage ? "section" : Fragment;
     return (
@@ -879,7 +896,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
             className="chat-input-bar chat-room-main-pane flex flex-col"
             data-ui="input"
             {...(isIMessage ? { "data-imessage-private": "" } : {})}
-            {...(isIMessage && inputText.trim() ? { "data-has-text": "" } : {})}
+            {...(isIMessage && hasText ? { "data-has-text": "" } : {})}
             {...(isIMessage && showSend ? { "data-show-send": "" } : {})}
         >
             {theaterMode && (
@@ -910,7 +927,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
 
             {suggestEnabled && (
                 <StickerSearchSuggest
-                    query={inputText}
+                    query={suggestText}
                     characterIds={suggestCharacterIds}
                     onSend={(name, url) => {
                         onSendSticker(name, url);
@@ -924,7 +941,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
             <textarea
                 ref={textareaRef}
                 rows={1}
-                value={inputText}
+                defaultValue={latestText.current}
                 onChange={e => {
                     setInputText(e.target.value);
                     setSuggestClosed(false);
@@ -984,9 +1001,9 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                     <button
                         onClick={handleSubmit}
                         onMouseDown={e => {
-                            if (!inputText.trim()) e.preventDefault();
+                            if (!hasText) e.preventDefault();
                         }}
-                        disabled={!isGenerating && (inputLocked || !inputText.trim())}
+                        disabled={!isGenerating && (inputLocked || !hasText)}
                         style={inputLocked && !isGenerating ? { opacity: 0.35 } : undefined}
                         className={`ui-bare-btn text-[var(--c-text)] ${isIMessage ? "chat-send-btn" : ""}`}
                         aria-label={isGenerating ? "停止本轮生成" : "发送"}
@@ -1019,9 +1036,9 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
                 {!isGenerating && (
                     <button
                         className={`ui-bare-btn text-[var(--c-text)] ${isIMessage ? "chat-ai-reply-btn" : ""}`}
-                        title={!inputLocked && inputText.trim() ? "发送输入框内容并触发回复" : "触发 AI 主动回复"}
+                        title={!inputLocked && hasText ? "发送输入框内容并触发回复" : "触发 AI 主动回复"}
                         onClick={() => {
-                            const trimmed = inputText.trim();
+                            const trimmed = latestText.current.trim();
                             if (!inputLocked && trimmed) {
                                 if (!onSendText(trimmed, { autoReply: true })) return;
                                 setInputText("");
@@ -1112,9 +1129,15 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
     onSendText,
     onStopGeneration,
 }, ref) {
-    const [inputText, setInputText] = useState("");
+    const [hasText, setHasText] = useState(false);
     const inputTextRef = useRef("");
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+    const setInputText = useCallback((text: string) => {
+        const field = textareaRef.current;
+        if (field && field.value !== text) field.value = text;
+        setHasText(Boolean(text.trim()));
+    }, []);
 
     const resetTextareaHeight = () => {
         if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -1174,7 +1197,7 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
             <textarea
                 ref={textareaRef}
                 rows={1}
-                value={inputText}
+                defaultValue={inputTextRef.current}
                 onChange={e => {
                     inputTextRef.current = e.target.value;
                     setInputText(e.target.value);
@@ -1227,7 +1250,7 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
                 <button
                     type="button"
                     onClick={() => { if (isOfflineGenerating) onStopGeneration(); else handleSubmit(); }}
-                    disabled={!isOfflineGenerating && !isSpectator && !inputText.trim()}
+                    disabled={!isOfflineGenerating && !isSpectator && !hasText}
                     className="ui-bare-btn text-[var(--c-text)]"
                     aria-label={isOfflineGenerating ? "停止线下生成" : "发送"}
                     title={isOfflineGenerating ? "停止线下生成" : "发送"}

@@ -488,7 +488,8 @@ const StoryComposer = memo(function StoryComposer({
     onResize: (height: number) => void;
   };
 }) {
-  const { draft, setDraft, flush } = useStoryInputDraft(sessionId);
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const { latest, hasDraft, setDraft, flush } = useStoryInputDraft(sessionId, textareaRef);
   const [quickPanelOpen, setQuickPanelOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [photo, setPhoto] = useState<File>();
@@ -505,7 +506,6 @@ const StoryComposer = memo(function StoryComposer({
     observer?.observe(node);
     return () => { observer?.disconnect(); onResize(0); };
   }, [shortcutsOpen, onResize]);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const lastAppendIdRef = useRef<number | null>(null);
   useLayoutEffect(() => {
     if (textareaRef.current) resizeStoryComposerTextarea(textareaRef.current);
@@ -519,6 +519,7 @@ const StoryComposer = memo(function StoryComposer({
   };
 
   const insertQuickOption = (option: string) => {
+    const draft = latest.current;
     const sel = lastSelectionRef.current;
     const start = Math.min(sel ? sel.start : draft.length, draft.length);
     const end = Math.max(start, Math.min(sel ? sel.end : draft.length, draft.length));
@@ -559,7 +560,7 @@ const StoryComposer = memo(function StoryComposer({
       onStop();
       return;
     }
-    const text = draft.trim();
+    const text = latest.current.trim();
     if (!text && !photo) return;
     setDraft("");
     setPhoto(undefined);
@@ -666,7 +667,7 @@ const StoryComposer = memo(function StoryComposer({
       <textarea
         ref={textareaRef}
         rows={1}
-        value={draft}
+        defaultValue={latest.current}
         onFocus={(event) => { resizeStoryComposerTextarea(event.currentTarget); rememberSelection(event.currentTarget); }}
         onBlur={flush}
         onSelect={(event) => rememberSelection(event.currentTarget)}
@@ -690,7 +691,7 @@ const StoryComposer = memo(function StoryComposer({
         onClick={submit}
         aria-label={isGenerating ? "停止剧情生成" : "发送剧情输入"}
         title={isGenerating ? "停止剧情生成" : "发送剧情输入"}
-        disabled={!isGenerating && !draft.trim() && !photo}
+        disabled={!isGenerating && !hasDraft && !photo}
       >
         {isGenerating ? <StopIcon width={17} height={17} /> : <PaperAirplaneIcon width={17} height={17} className="story-send-icon" />}
       </button>
