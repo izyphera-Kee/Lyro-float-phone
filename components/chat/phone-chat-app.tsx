@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useState, useEffect, useRef, useMemo } from "react";
+import { type ComponentProps, memo, useCallback, useState, useEffect, useRef, useMemo } from "react";
 import { ChatMessageList } from "./chat-message-list";
 import { ChatContactsList } from "./chat-contacts-list";
 import { MomentsFeed } from "./moments-feed";
@@ -76,6 +76,24 @@ export type PhoneChatAppProps = {
     onMomentPublished?: (post: MomentPost) => void;
 };
 
+// Avoid replaying the full message list in unrelated retained rooms. Each
+// room still receives its own state changes, external messages and calls.
+type RetainedProps = Omit<ComponentProps<typeof ChatRoom>, "onDeleted" | "onUserMessageSent"> & {
+    visible: boolean;
+    onRemove: (id: string) => void;
+    reportSent?: PhoneChatAppProps["onUserMessageSent"];
+};
+const RetainedRoom = memo(function RetainedRoom({ visible, onRemove, reportSent, ...props }: RetainedProps) {
+    return (
+        <div style={{ display: visible ? undefined : "none" }} className="chat-room-layer absolute inset-0">
+            <ChatRoom {...props}
+                onDeleted={() => onRemove(props.session.id)}
+                onUserMessageSent={message => reportSent?.(message, props.session)}
+            />
+        </div>
+    );
+});
+
 export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSessionId, onSessionChange, sharePayload, onShareDone, onUserMessageSent, onMomentPublished, sceneVisible = true, inspectionControl, inspectionViewer }: PhoneChatAppProps) {
     const [activeTab, setActiveTab] = useState<TabKey>("messages");
     const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
@@ -98,6 +116,16 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
     );
     // Cache all visited sessions so their ChatRoom stays mounted (hidden)
     const [visitedSessions, setVisitedSessions] = useState<Map<string, ChatSession>>(new Map());
+    const closeRoom = useCallback(() => setActiveSession(null), []);
+    const clearContactCall = useCallback(() => setContactCall(null), []);
+    const removeRoom = useCallback((id: string) => {
+        setVisitedSessions(prev => {
+            const next = new Map(prev);
+            next.delete(id);
+            return next;
+        });
+        setActiveSession(null);
+    }, []);
     const [dbReady, setDbReady] = useState(false);
     const [inspectionRevision, setInspectionRevision] = useState(0);
     useEffect(() => {
@@ -475,25 +503,17 @@ export const PhoneChatApp = memo(function PhoneChatApp({ onClose, initialSession
 
             {/* Chat Rooms — all visited sessions stay mounted, only active one is visible */}
             {[...visitedSessions.values()].filter(sess => !inspectionControl || (sess.id === activeSession?.id && inspectionList?.sessionIds.includes(sess.id))).map(sess => (
-                <div key={sess.id} style={{ display: activeSession?.id === sess.id ? undefined : 'none' }} className="chat-room-layer absolute inset-0">
-                    <ChatRoom
-                        session={sess}
-                        inspection={inspectionControl}
-                        contactCallRequest={contactCall?.sessionId === sess.id ? contactCall : undefined}
-                        onContactCallHandled={() => setContactCall(null)}
-                        onBack={() => setActiveSession(null)}
-                        onUserMessageSent={message => onUserMessageSent?.(message, sess)}
-                        onDeleted={() => {
-                            // 会话已删除：把缓存的聊天室一并卸载，避免僵尸挂载
-                            setVisitedSessions(prev => {
-                                const next = new Map(prev);
-                                next.delete(sess.id);
-                                return next;
-                            });
-                            setActiveSession(null);
-                        }}
-                    />
-                </div>
+                <RetainedRoom
+                    key={sess.id}
+                    visible={activeSession?.id === sess.id}
+                    session={sess}
+                    inspection={inspectionControl}
+                    contactCallRequest={contactCall?.sessionId === sess.id ? contactCall : undefined}
+                    onContactCallHandled={clearContactCall}
+                    onBack={closeRoom}
+                    reportSent={onUserMessageSent}
+                    onRemove={removeRoom}
+                />
             ))}
             {activeMascot && (
                 <div className="chat-room-layer absolute inset-0">
