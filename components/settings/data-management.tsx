@@ -810,6 +810,20 @@ export function DataManagement({ onNotice }: DataManagementProps) {
       </div>
 
       <div className="data-section">
+        <DataSectionTitle>跨设备接续 · 测试版</DataSectionTitle>
+        <div className="menu-group">
+          <div className="menu-item data-readonly-item">
+            <div className="menu-label-group">
+              <span className="menu-label">换一台手机继续</span>
+              <span className="menu-desc">先等回复和生图结束，保存草稿并关闭其他 Float 窗口。打开接续页会暂时离开桌面，不会自动上传。</span>
+            </div>
+            <button type="button" className="ui-btn ui-btn-primary" disabled={Boolean(busy)}
+              onClick={() => window.location.replace("/float-link.html")}>接续</button>
+          </div>
+        </div>
+      </div>
+
+      <div className="data-section">
         <DataSectionTitle>Cloud Backup</DataSectionTitle>
         <div className="menu-group">
           <div className="menu-item data-readonly-item">
