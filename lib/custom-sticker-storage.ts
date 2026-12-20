@@ -269,10 +269,16 @@ export function loadStickerPacksForCharacters(characterIds: string[]): StickerPa
     const ids = new Set(characterIds.filter(Boolean));
     if (ids.size === 0) return [];
     const assignments = readAssignments();
+    if (!Object.values(assignments).some(assigned => Array.isArray(assigned) && assigned.some(id => ids.has(id)))) return [];
     return readPacks().filter(pack => {
         const assignedIds = assignments[pack.id] ?? [];
         return assignedIds.some(id => ids.has(id));
     });
+}
+
+/** In-memory revision keys only. Re-read after imports as well as ordinary edits. */
+export function stickerSearchRevision() {
+    return { packs: kvGet(PACKS_KEY), assignments: kvGet(ASSIGN_KEY) };
 }
 
 // ── Character-facing API (used by engines, renderer, emoji panel) ──
