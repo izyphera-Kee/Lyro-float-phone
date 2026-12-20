@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {IDBFactory} from "fake-indexeddb";
 import {relay} from "../float-relay.mjs";
-import {inspect, createPair, channel, prepare, handoff, accept} from "../public/float-engine.mjs";
+import {inspect, createPair, channel, prepare, handoff, accept, recall} from "../public/float-engine.mjs";
 import {readState,save} from "../public/float-db.mjs";
 
 const store = new Map();
@@ -114,3 +114,29 @@ assert.equal((await access(story,"messages"))[0].rawContent,"two");
 assert.equal((await access(mem,"memories")).length,2);
 assert.equal((await inspect(a,network)).mode,"send");
 console.log("PASS reverse incremental story and memory, in-flight local change, retry after partial write");
+
+const oldSeq=a.seq;
+await write("new-auto","auto record");
+await handoff(a,network,await prepare(a,network,done),done,true);
+select(B);
+const stale=await prepare(b,network,done);
+select(A);
+await recall(a,network);
+assert.equal(a.seq,oldSeq);
+assert.equal((await inspect(a,network)).mode,"send");
+select(B);
+await assert.rejects(accept(b,network,stale,done),/更新/);
+assert.equal((await messages()).some(m=>m.id==="new-auto"),false);
+select(A);
+await handoff(a,network,await prepare(a,network,done),done,true);
+select(B);
+const fresh=await prepare(b,network,done);
+interrupt=true;
+await assert.rejects(accept(b,network,fresh,done),/interrupted/);
+select(A);
+await assert.rejects(recall(a,network),/已接收/);
+select(B);
+await accept(b,network,await prepare(b,network,done),done);
+assert.equal((await messages()).filter(m=>m.id==="new-auto").length,1);
+assert.equal(store.size,1);
+console.log("PASS auto recall, stale receive, interrupted claim, retry and release");

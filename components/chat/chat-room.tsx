@@ -7707,3 +7707,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         </div >
     );
 }
+
+// Read-only guard for desktop handoff. Never interrupt a pending reply.
+export function isChatHandoffBusy() { return activeGenerationRuns.size > 0 || activeOfflineGenerationRuns.size > 0; }
