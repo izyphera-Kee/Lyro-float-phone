@@ -43,7 +43,9 @@ section{margin:10px 0;padding:18px}
 #extras{padding:0 6px}
 #more,#config,#info{border-top:1px solid #dce6df;margin:0;padding:4px 0}
 #details{background:#f5f6f0;padding:0 12px;border-radius:12px}
-#details small{white-space:pre-line;padding-bottom:12px}
+#details small{white-space:pre-line;padding:3px 0 14px;line-height:1.7;color:#37585b}
+#details summary{font-weight:600}
+#details small::first-line{font-weight:600;color:#29484e}
 #error{color:#973e27}
 summary{min-height:44px;color:#4c696d}
 #more small,#config small,#consent small{margin:8px 0}
@@ -117,4 +119,4 @@ dialog p{white-space:pre-line}
 </div></main>
 <dialog id="question" aria-labelledby="prompt"><p id="prompt"></p>
 <button class="primary" id="yes"></button><button id="no" autofocus>取消</button></dialog>
-<script type="module" src="/float-ui.mjs?v=60"></script></html>
+<script type="module" src="/float-ui.mjs?v=61"></script></html>

@@ -1,5 +1,5 @@
-import {readState} from "./float-db.mjs?v=41";
-import {channel,checkpoint} from "./float-engine.mjs?v=41";
+import {readState} from "./float-db.mjs?v=42";
+import {channel,checkpoint} from "./float-engine.mjs?v=42";
 
 // All IndexedDB reads, hashing, compression and encryption run off the input thread.
 let cancelled=false;

@@ -1,4 +1,4 @@
-import {enc,hash,random,bytes,b64,apply,scan,plan,save} from "./float-db.mjs?v=41";
+import {enc,hash,random,bytes,b64,apply,scan,plan,save} from "./float-db.mjs?v=42";
 const dec=new TextDecoder();
 export const parked="float.link.parked.v1";
 export function createPair(code) {
@@ -119,6 +119,7 @@ export async function handoff(pair,link,state,progress,auto=false) {
     pair.undo={id:head.id,previous:state.head,index:pair.index};
   }else delete pair.undo;
   head.omitted=(state.missing||0)+(state.skipped||0);
+  head.reasons=state.reasons;
   pair.pending={id:head.id,index:state.index};await save(pair);
   let sent=0;
   try{

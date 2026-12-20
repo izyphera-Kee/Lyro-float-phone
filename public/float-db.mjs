@@ -53,10 +53,24 @@ function read(group,method,key) {
     q.onsuccess=()=>done(q.result);
   });
 }
-function safeRow(group,id,obj) {
-  if(!Object.hasOwn(tables,group)||typeof id!=="string"||!id||!obj||typeof obj!=="object")return false;
-  if(group==="extras")return kvAllowed(id)&&obj.key===id&&typeof obj.value==="string"&&!sensitive.test(obj.value);
-  return obj.id===id;
+function rowIssue(group,id,obj) {
+  if(!Object.hasOwn(tables,group)||typeof id!=="string"||!id||!obj||typeof obj!=="object")return "format";
+  if(group!=="extras")return obj.id===id ? null : "format";
+  if(!kvAllowed(id)||obj.key!==id||typeof obj.value!=="string")return "format";
+  return sensitive.test(obj.value) ? "privacy" : null;
+}
+// Only fixed bucket names and counts leave the scan. Never copy an ID, MIME string or value.
+function category(group,id,row) {
+  if(group==="extras"){
+    if(id==="ai_phone_characters_v1")return "characters";
+    if(id==="ai_phone_story_groups_v1")return "storyGroups";
+    if(id.startsWith("ai_phone_custom_app_"))return "plugin";
+    return "memorySettings";
+  }
+  if(group!=="media")return group;
+  const mime=String(row?.blob?.type||row?.mimeType||"").toLowerCase();
+  for(const type of ["image","audio","video"])if(mime.startsWith(type+"/"))return type;
+  return "media";
 }
 function cleanJson(obj) {
   return JSON.stringify(obj,(_k,v)=>{
@@ -67,21 +81,38 @@ function cleanJson(obj) {
 }
 export const keyOf = (group,id)=>JSON.stringify([group,id]);
 export async function scan(base,progress=()=>{},pending=k=>localStorage.getItem(k)!==null) {
-  const changes=[], index={...base}, seen=new Set(), refs=new Set();
+  const changes=[], index={...base}, seen=new Set(), refs=new Map();
   let skipped=0, size=0;
   const reasons={absent:0,large:0,limit:0,filtered:0};
   const first=Object.keys(base).length===0;
+  function skip(reason,group,id,row) {
+    const key="skip."+category(group,id,row)+"."+reason;
+    reasons[key]=(reasons[key]||0)+1;
+    const legacy=reason==="format"||reason==="privacy"?"filtered":reason;
+    reasons[legacy]++;
+    if(legacy==="absent" || (group==="media" && (legacy==="large" || legacy==="limit")))missing++;
+    else skipped++;
+    if(group==="media"){
+      const sources=refs.get(id)||0;
+      if(sources & 1)reasons.chatMedia=(reasons.chatMedia||0)+1;
+      if(sources & 2)reasons.storyMedia=(reasons.storyMedia||0)+1;
+    }
+  }
   async function collect(group,id,row) {
-    if(!safeRow(group,id,row)){reasons.filtered++;skipped++;return;}
-    if(group==="extras"&&row.value.length>12000000){reasons.large++;skipped++;return;}
+    const issue=rowIssue(group,id,row);
+    if(issue)return skip(issue,group,id,row);
+    if(group==="extras"&&row.value.length>12000000)return skip("large",group,id,row);
     const key=keyOf(group,id);
     seen.add(key);
     const value=cleanJson(row);
-    for(const match of value.matchAll(/media-store:\/\/([A-Za-z0-9_-]+)/g))refs.add(match[1]);
+    for(const match of value.matchAll(/media-store:\/\/([A-Za-z0-9_-]+)/g)){
+      const source=group==="chat"||group==="chats"?1:group==="story"||group==="stories"?2:0;
+      refs.set(match[1],(refs.get(match[1])||0)|source);
+    }
     const digest=await hash(value);
     if(base[key]===digest)return;
     size+=value.length;
-    if(group==="extras"&&size>49000000){size-=value.length;reasons.limit++;skipped++;return;}
+    if(group==="extras"&&size>49000000){size-=value.length;return skip("limit",group,id,row);}
     if(size>64000000)throw new Error("本次变化超过手机接续页的处理范围，已暂停。请保留原机。");
     changes.push([group,id,base[key]??null,value]);
     index[key]=digest;
@@ -104,16 +135,16 @@ export async function scan(base,progress=()=>{},pending=k=>localStorage.getItem(
   // Old media was already migrated independently. Only include recently created media at bootstrap.
   const available=new Set(await read("media","getAllKeys"));
   let old=0, missing=0;
-  for(const id of [...refs].sort().reverse()){
+  for(const id of [...refs.keys()].sort().reverse()){
     const key=keyOf("media",id);
-    if(!available.has(id)){reasons.absent++;missing++;continue;}
+    if(!available.has(id)){skip("absent","media",id);continue;}
     seen.add(key);
     if(base[key])continue;
     const row=await read("media","get",id);
-    if(!row?.blob){reasons.absent++;missing++;continue;}
-    if(row.blob.size>12000000){reasons.large++;missing++;continue;}
+    if(!row?.blob){skip("absent","media",id);continue;}
+    if(row.blob.size>12000000){skip("large","media",id,row);continue;}
     if(first && row.createdAt < Date.now()-86400000){index[key]="migrated";old++;continue;}
-    if (size + row.blob.size*1.36 > 54000000){reasons.limit++;missing++;continue;}
+    if (size + row.blob.size*1.36 > 54000000){skip("limit","media",id,row);continue;}
     progress("整理新增媒体 · "+changes.length);
     await collect("media",id,{...row,blob:b64(new Uint8Array(await row.blob.arrayBuffer()))});
   }
@@ -137,7 +168,7 @@ export async function plan(changes,base) {
   }
   for(const [group,id,prior,json] of changes) {
     const row=JSON.parse(json);
-    if(!safeRow(group,id,row))throw new Error("接续包的记录格式不匹配。");
+    if(rowIssue(group,id,row))throw new Error("接续包的记录格式不匹配。");
     const key=keyOf(group,id);
     if(seen.has(key))throw new Error("接续包有重复项。");
     seen.add(key);

@@ -123,7 +123,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
           note("上次尝试保存时还未完成。请留在桌面稍候，或点「立即保存进度」。");
           const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
           dirty=false;saving=true;refresh();
-          const w=new Worker("/float-idle.mjs?v=41",{type:"module"});job=w;
+          const w=new Worker("/float-idle.mjs?v=42",{type:"module"});job=w;
           type Result={away?:boolean;failed?:boolean;reason?:string;retry?:boolean;at?:number;omitted?:number;reasons?:Record<string,number>};
           const result=await new Promise<Result>(done=>{
             w.onmessage=e=>done(e.data);
