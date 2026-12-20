@@ -1,4 +1,6 @@
 // lib/chat-storage.ts
+import { registerTemporary } from "./float-temporary";
+
 
 import {
     chatDb,
@@ -803,7 +805,7 @@ export function compareChatMessages(a: ChatMessage, b: ChatMessage): number {
 
 // Index positions only. Replaced arrays (including removed images) can be collected.
 // Appending a message extends this index instead of rescanning every conversation.
-type MessageIndex = { count: number; positions: Map<string, number[]>; previews: Map<string, number> };
+type MessageIndex = { count: number; positions: Map<string, number[]>; previews: Map<string, number>; recent?: { sessionId: string; rows: ChatMessage[] } };
 const messageIndexes = new WeakMap<ChatMessage[], MessageIndex>();
 
 function messageIndex(messages: ChatMessage[]): MessageIndex {
@@ -812,6 +814,7 @@ function messageIndex(messages: ChatMessage[]): MessageIndex {
         index = { count: 0, positions: new Map(), previews: new Map() };
         messageIndexes.set(messages, index);
     }
+    if (index.count !== messages.length) index.recent = undefined;
     for (let i = index.count; i < messages.length; i++) {
         const msg = messages[i];
         const positions = index.positions.get(msg.sessionId);
@@ -829,7 +832,13 @@ function messageIndex(messages: ChatMessage[]): MessageIndex {
 
 function getSortedSessionMessages(sessionId: string): ChatMessage[] {
     const messages = _loadAllMessages();
-    return (messageIndex(messages).positions.get(sessionId) || []).map(i => messages[i]).sort(compareChatMessages);
+    const index = messageIndex(messages);
+    // The index is invalidated on edits and splices. Cache only the last
+    // sorted view; callers still receive their own mutable array.
+    if (index.recent && index.recent.sessionId === sessionId) return index.recent.rows.slice();
+    const rows = (index.positions.get(sessionId) || []).map(i => messages[i]).sort(compareChatMessages);
+    index.recent = { sessionId, rows };
+    return rows.slice();
 }
 
 function getNextMessageOrder(sessionId: string): number {
@@ -925,6 +934,10 @@ const DEFAULT_CHAT_APP_SETTINGS: ChatAppSettings = {
 let _contactsCache: ChatContact[] = [];
 let _sessionsCache: ChatSession[] = [];
 let _messagesCache: ChatMessage[] = [];
+registerTemporary("聊天索引", {
+    count: () => messageIndexes.get(_messagesCache)?.positions.size ?? 0,
+    drop: () => { messageIndexes.delete(_messagesCache); },
+});
 export function refreshChatImageRecord(row: ChatMessage) {
     _messagesCache = _messagesCache.map(message => message.id === row.id ? { ...message, mediaUrl:row.mediaUrl,
         mediaData:{...message.mediaData,...row.mediaData} } : message);

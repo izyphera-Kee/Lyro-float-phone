@@ -1,4 +1,5 @@
 import {facingVisibleSegments} from "./facing-reply-format";
+import { registerTemporary } from "./float-temporary";
 import Dexie from "dexie";
 import { formatChatTimestamp } from "./llm-prompt-assembler";
 import { hydrateKvDb, kvGet, kvSet, registerKvMigration } from "./kv-db";
@@ -848,10 +849,21 @@ export function loadStorySessions(): StorySession[] {
   return [..._sessionsCache].sort((a, b) => (b.updatedAt || "").localeCompare(a.updatedAt || ""));
 }
 
+// The active session is read repeatedly while updating the page. A weak key
+// releases the previous view when a branch or restore replaces the source.
+const storyViews = new WeakMap<StoryMessage[], { id: string; count: number; rows: StoryMessage[] }>();
+registerTemporary("剧情索引", {
+  count: () => storyViews.get(_messagesCache)?.rows.length ?? 0,
+  drop: () => { storyViews.delete(_messagesCache); },
+});
 export function loadStoryMessages(sessionId: string): StoryMessage[] {
-  return _messagesCache
+  const view = storyViews.get(_messagesCache);
+  if (view && view.id === sessionId && view.count === _messagesCache.length) return view.rows.slice();
+  const rows = _messagesCache
     .filter((message) => message.sessionId === sessionId)
     .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
+  storyViews.set(_messagesCache, { id: sessionId, count: _messagesCache.length, rows });
+  return rows.slice();
 }
 
 export type CreateStorySessionOptions = {
@@ -1191,6 +1203,7 @@ export function selectStoryReplyVersion(messageId: string, versionId: string) {
   if (!current || !version) return;
   const { id, ...content } = version;
   const next = { ...current, ...content, activeReplyVersionId: id };
+  storyViews.delete(_messagesCache);
   _messagesCache[index] = next;
   storyDb.messages.put(next).catch(() => undefined);
   return next;
@@ -1205,6 +1218,7 @@ export function saveStoryIllustration(messageId: string, versionId: string, rawC
   if (!target || target.rawContent !== rawContent) return false;
   const next = { ...current, illustration: active.id === versionId ? illustration : current.illustration,
     replyVersions: current.replyVersions?.map(item => item.id === versionId ? { ...item, illustration } : item) };
+  storyViews.delete(_messagesCache);
   _messagesCache[index] = next;
   storyDb.messages.put(next).catch(() => undefined);
   return true;
@@ -1260,7 +1274,8 @@ export function editStoryMessage(messageId: string, newRawContent: string): void
     };
     const version = storyReplyVersion(changed);
     changed.replyVersions = changed.replyVersions?.map(item => item.id === version.id ? version : item);
-    _messagesCache[idx] = changed;
+    storyViews.delete(_messagesCache);
+  _messagesCache[idx] = changed;
     storyDb.messages.put(changed).catch(() => undefined);
 }
 
