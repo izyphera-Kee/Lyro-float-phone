@@ -7078,7 +7078,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 <button type="button" data-reverse-target="send" className={inspection.sending ? "rp-send-active" : ""}>发送</button>
             </div> : !isMultiSelectMode && (offlineMode ? (
                 <OfflineTextInputBar
-                    key={session.id}
+                    key={"offline-composer:" + session.id}
                     ref={offlineTextInputRef}
                     isOfflineGenerating={isOfflineGenerating}
                     isSpectator={!!session.isGroup && !!session.isSpectator}
@@ -7092,6 +7092,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 />
             ) : (
             <ChatTextInputBar
+                key={"online-composer:" + session.id}
                 ref={chatTextInputRef}
                 characterName={character?.name || "对方"}
                 characterId={session.contactId}
@@ -7190,7 +7191,7 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                 wrapperRef.current.parentElement
             )}
 
-            {!inspection && !session.isGroup && <ReversePhoneNotice key={session.id} characterId={session.contactId} blocked={!!reversePhone || !!reverseInvitation || showSettings || showVoiceCall || showVideoCall || forcedStoryTransition} onView={id=>setReversePhone({replayId:id})} />}
+            {!inspection && !session.isGroup && <ReversePhoneNotice key={"reverse-notice:" + session.id} characterId={session.contactId} blocked={!!reversePhone || !!reverseInvitation || showSettings || showVoiceCall || showVideoCall || forcedStoryTransition} onView={id=>setReversePhone({replayId:id})} />}
             {reversePhone && !inspection && <ReversePhoneLayer><ReversePhoneApp initialCharacterId={session.contactId} resumeSessionId={reversePhone.resumeId} autoContinue={reversePhone.autoContinue} initialReplayId={reversePhone.replayId} initialPanel={reversePhone.replayId?"history":undefined} onClose={closeReversePhone} /></ReversePhoneLayer>}
             {activeCustomChatPlus && activeCustomChatPlus.presentation === "none" && (
                 <div className="chat-custom-app-headless" aria-hidden="true">
