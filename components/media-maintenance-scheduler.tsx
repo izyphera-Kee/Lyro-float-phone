@@ -22,12 +22,18 @@ export function MediaMaintenanceScheduler() {
 
     const run = () => {
       if (cancelled) return;
+      // An idle slice between two IME updates is not a good time for
+      // media maintenance. Retry off the input path when the user returns.
+      if (document.hidden || document.activeElement?.matches("textarea,input,[contenteditable],iframe")) {
+        timeoutHandle = window.setTimeout(schedule, 15000);
+        return;
+      }
       void runScheduledMediaMaintenance().catch((error) => {
         console.warn("[MediaMaintenanceScheduler] scheduled run failed:", error);
       });
     };
 
-    timeoutHandle = window.setTimeout(() => {
+    const schedule = () => {
       if (cancelled) return;
       const idleWindow = window as WindowWithIdleCallback;
       if (typeof idleWindow.requestIdleCallback === "function") {
@@ -35,7 +41,8 @@ export function MediaMaintenanceScheduler() {
         return;
       }
       run();
-    }, 45000);
+    };
+    timeoutHandle = window.setTimeout(schedule, 45000);
 
     return () => {
       cancelled = true;

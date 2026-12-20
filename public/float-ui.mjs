@@ -1,5 +1,5 @@
-import {createPair,channel,checkpoint,prepare,handoff,accept,parked,inspect,recall,clearSaved} from "./float-engine.mjs?v=42";
-import {readState,save} from "./float-db.mjs?v=42";
+import {createPair,channel,checkpoint,prepare,handoff,accept,parked,inspect,recall,clearSaved} from "./float-engine.mjs?v=43";
+import {readState,save} from "./float-db.mjs?v=43";
 
 const el=id=>document.getElementById(id);
 let pair,link,preview,busy=false;
@@ -7,12 +7,16 @@ const pref="float.link.save.v3";
 const enabled=()=>localStorage.getItem(pref)==="1";
 const waiting=()=>localStorage.getItem(parked)==="1";
 function skippedInfo(total,reasons){
-  if(!Number.isSafeInteger(total)||total<=0)return "";
+  if(!Number.isSafeInteger(total)||total<0)return "";
   const groups={chat:"聊天消息",chats:"聊天会话",story:"剧情消息",stories:"剧情会话",storyGroups:"剧情分组",
     contacts:"联系人",characters:"角色设置",memories:"记忆",memorySettings:"记忆设置",posts:"朋友圈动态",
     comments:"朋友圈评论",plugin:"插件数据",image:"图片",video:"视频",audio:"音频",media:"媒体（类型未知）"};
   const labels={absent:"原机未找到",large:"单项过大",limit:"超出本次容量",format:"格式不符",privacy:"含敏感字段",filtered:"格式或隐私过滤"};
   const count=k=>Number.isSafeInteger(reasons?.[k]) && reasons[k]>0 ? reasons[k] : 0;
+  const included=[];
+  if(count("pluginLarge"))included.push("已分段处理较大的插件数据 "+count("pluginLarge")+" 项。");
+  if(count("pluginPartial"))included.push("仅接续普通进度 "+count("pluginPartial")+" 项，敏感字段保留在各自手机。");
+  if(!total)return included.join("\n");
   const rows=[], tips=new Set();
   let sum=0, messages=0, settings=false;
   for(const [group,name] of Object.entries(groups)){
@@ -25,7 +29,7 @@ function skippedInfo(total,reasons){
       sum+=n;
       if(["chat","chats","story","stories","storyGroups"].includes(group))messages+=n;
       if(["characters","memorySettings","memories","plugin","contacts"].includes(group))settings=true;
-      if(reason==="privacy")tips.add("含敏感字段的整项会留在原机，压缩也会跳过。");
+      if(reason==="privacy")tips.add("无法安全拆开的记录会整项留在原机，压缩也会跳过。");
       if(reason==="large" && media && group!=="media")tips.add("大文件可另存压缩副本，单独传到另一台。接续不会自动压缩或替换原件。");
       if(reason==="limit")tips.add("本次容量已满，请另存完整备份。");
       if(reason==="absent")tips.add("请回到原机检查相关附件能否打开。");
@@ -43,7 +47,7 @@ function skippedInfo(total,reasons){
   if(links.length)rows.push("未带上的附件中，"+links.join("，")+"。另一台可能无法打开这些附件。");
   if(settings)
     tips.add("相关设置或数据可能与原机不同。");
-  return [summary,"",...rows,"",...tips,"接续不会删除原机内容。"].join("\n");
+  return [summary,"",...rows,...included,"",...tips,"接续不会删除原机内容。"].join("\n");
 }
 
 // Manual checkpoints need the same resume-time ownership check as automatic ones.
@@ -59,7 +63,7 @@ function details(total=0,reasons){
   const info=skippedInfo(total,reasons);
   el("details").hidden=!info;
   el("counts").textContent=info;
-  el("detailLabel").textContent=info ? "有 "+total+" 项未带上 · 查看详情" : "保存详情";
+  el("detailLabel").textContent=total ? "有 "+total+" 项未带上 · 查看详情" : "保存详情 · 查看插件进度";
 }
 function mode(){
   const standby=waiting(), first=!pair?.seq, owner=!!pair && !standby && !first;
@@ -309,6 +313,9 @@ act("saveNow",async()=>{
   const auto=enabled();
   if(!auto && !manualSaved() && !await ask("将聊天、剧情、记忆、部分插件和新媒体加密保存到本站 Netlify，供另一台接续。之后打开 Float 需联网核对。","仅保存这一次"))return;
   resetTake();preview=null;el("go").hidden=true;el("warn").textContent="";
+  // Suppress a previous idle-wait note only while manual verification runs.
+  const receipt=el("receipt");
+  receipt.textContent=receipt.textContent.split("\n")[0];
   progress("正在核对本机记录并加密保存，请保持本页打开…");
   const own=async lock=>{
     if(!lock)throw Error("另一项保存还在进行，请稍后再试。");

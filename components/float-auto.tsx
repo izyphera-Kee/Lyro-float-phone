@@ -81,6 +81,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       else next={text:"本机可聊 · 上次保存 "+receiptTime(at),color:"#16654c"};
       setBadge(old=>old?.text===next.text?old:next);
     }
+    let editing=false;
     function schedule(ms=12000){
       clearTimeout(timer);
       if(!disposed && !document.hidden && dirty)timer=window.setTimeout(()=>void start(false),ms);
@@ -92,6 +93,14 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
         refresh();
       }
       if(!dirty){dirty=true;job?.postMessage({cancel:true});}
+      // Avoid tearing down and recreating a timer twice per character.
+      // Don't depend on blur alone: removed fields can miss focusout.
+      if(event.type==="focusout")editing=false;
+      if((event.type==="input" || event.type==="keydown" || event.type==="focusin")
+        && event.target instanceof HTMLTextAreaElement){
+        if(editing)return;
+        editing=true;
+      }
       schedule();
     }
     function visible(){
@@ -123,7 +132,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
           note("上次尝试保存时还未完成。请留在桌面稍候，或点「立即保存进度」。");
           const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
           dirty=false;saving=true;refresh();
-          const w=new Worker("/float-idle.mjs?v=42",{type:"module"});job=w;
+          const w=new Worker("/float-idle.mjs?v=43",{type:"module"});job=w;
           type Result={away?:boolean;failed?:boolean;reason?:string;retry?:boolean;at?:number;omitted?:number;reasons?:Record<string,number>};
           const result=await new Promise<Result>(done=>{
             w.onmessage=e=>done(e.data);
@@ -151,7 +160,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
         clearTimeout(deadline);job?.terminate();job=undefined;running=false;saving=false;refresh();schedule();
       }
     }
-    const events=["input","keydown","pointerdown","wheel","float-view-change"];
+    const events=["input","keydown","focusin","focusout","pointerdown","wheel","float-view-change"];
     events.forEach(e=>document.addEventListener(e,changed,true));
     document.addEventListener("visibilitychange",visible);
     window.addEventListener("online",online);

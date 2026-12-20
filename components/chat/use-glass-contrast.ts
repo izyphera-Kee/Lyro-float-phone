@@ -31,8 +31,14 @@ export function useGlassContrast(root: RefObject<HTMLDivElement|null>, backgroun
             timer=undefined;if(stopped)return;
             const rect=host.getBoundingClientRect();if(!rect.width||!rect.height)return;
             for(const node of touched)if(!host.contains(node)){for(const key of properties)node.style.removeProperty(key);touched.delete(node)}
+            // Read geometry before applying any style changes to avoid a
+            // layout flush between consecutive bubbles.
+            const boxes = new Map<HTMLElement, DOMRect>();
             for(const node of host.querySelectorAll<HTMLElement>(`${controls},${bubbles},${menus},.chat-input-bar[data-imessage-private]`)){
                 const b=node.getBoundingClientRect();if(!b.width||!b.height||b.bottom<rect.top||b.top>rect.bottom)continue;
+                boxes.set(node,b);
+            }
+            for(const [node,b] of boxes){
                 // A blocked remote image retains a readable light-ink fallback on wallpaper.
                 let level=dark?25:245;
                 if(sample)level=sampleCoveredWallpaper(sample.pixels,sample.width,sample.height,rect.width,rect.height,{x:b.left-rect.left,y:b.top-rect.top,width:b.width,height:b.height});
@@ -63,8 +69,15 @@ export function useGlassContrast(root: RefObject<HTMLDivElement|null>, backgroun
             };image.src=background;
         }
         const resize=new ResizeObserver(schedule);resize.observe(host);
-        const mutation=new MutationObserver(schedule);mutation.observe(host,{childList:true,subtree:true});
-        host.addEventListener('scroll',schedule,true);window.addEventListener('resize',schedule);schedule();
-        return ()=>{stopped=true;if(timer)clearTimeout(timer);resize.disconnect();mutation.disconnect();host.removeEventListener('scroll',schedule,true);window.removeEventListener('resize',schedule);if(image)image.onload=image.onerror=null;for(const node of touched)for(const key of properties)node.style.removeProperty(key)};
+        const onScroll=(event:Event)=>{
+            if(event.target instanceof Element && event.target.closest("textarea,.sticker-search-suggest"))return;
+            schedule();
+        };
+        const mutation=new MutationObserver(records=>{
+            if(records.every(({target})=>target instanceof Element && target.closest("textarea,.sticker-search-suggest")))return;
+            schedule();
+        });mutation.observe(host,{childList:true,subtree:true});
+        host.addEventListener('scroll',onScroll,true);window.addEventListener('resize',schedule);schedule();
+        return ()=>{stopped=true;if(timer)clearTimeout(timer);resize.disconnect();mutation.disconnect();host.removeEventListener('scroll',onScroll,true);window.removeEventListener('resize',schedule);if(image)image.onload=image.onerror=null;for(const node of touched)for(const key of properties)node.style.removeProperty(key)};
     },[root,background,enabled,dark]);
 }
