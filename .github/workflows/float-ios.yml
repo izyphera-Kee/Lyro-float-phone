@@ -1,0 +1,55 @@
+name: Build Float for iPhone
+on:
+  push:
+    branches: [ios/float-companion-preview]
+    paths: ['ios-shell/**', '.github/workflows/float-ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile for physical iPhones without provisioning credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP=Payload/Float.app
+          mkdir -p "$APP"
+          xcrun --sdk iphoneos swiftc -swift-version 5 -target arm64-apple-ios16.0 -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" -O -parse-as-library ios-shell/Float.swift -o "$APP/Float"
+          sips -z 120 120 public/icon-512.png --out "$APP/AppIcon60x60@2x.png"
+          sips -z 180 180 public/icon-512.png --out "$APP/AppIcon60x60@3x.png"
+          python3 - <<'PY'
+          import plistlib
+          info = dict(CFBundleIdentifier="app.lyro.float.iphone", CFBundleDisplayName="Float",
+                      CFBundleName="Float", CFBundlePackageType="APPL", CFBundleExecutable="Float",
+                      CFBundleInfoDictionaryVersion="6.0", CFBundleDevelopmentRegion="zh_CN",
+                      CFBundleVersion="1", CFBundleShortVersionString="1.0", MinimumOSVersion="16.0",
+                      LSRequiresIPhoneOS=True, UIDeviceFamily=[1], UIRequiredDeviceCapabilities=["arm64"],
+                      CFBundleSupportedPlatforms=["iPhoneOS"], UILaunchScreen={},
+                      CFBundleIcons={"CFBundlePrimaryIcon":{"CFBundleIconFiles":["AppIcon60x60"]}},
+                      UISupportedInterfaceOrientations=["UIInterfaceOrientationPortrait"],
+                      NSMicrophoneUsageDescription="录制你主动发送的语音。",
+                      NSCameraUsageDescription="拍摄你选择发送的照片。",
+                      NSPhotoLibraryUsageDescription="选择用于聊天或个性化设置的图片。",
+                      NSPhotoLibraryAddUsageDescription="保存你选择的图片。")
+          with open("Payload/Float.app/Info.plist","wb") as f:
+              plistlib.dump(info,f)
+          PY
+          plutil -lint "$APP/Info.plist"
+          xcrun lipo -verify_arch arm64 "$APP/Float"
+          xcrun vtool -show-build "$APP/Float" | grep 'platform IOS'
+          codesign --force --sign - --timestamp=none "$APP"
+          codesign --verify --strict "$APP"
+          zip -qry Float-Lyro-iPhone.ipa Payload
+          unzip -t Float-Lyro-iPhone.ipa
+          shasum -a 256 Float-Lyro-iPhone.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Float-iPhone-needs-personal-signing
+          path: Float-Lyro-iPhone.ipa
+          retention-days: 7
