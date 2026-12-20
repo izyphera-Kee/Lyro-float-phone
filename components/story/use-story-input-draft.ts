@@ -7,7 +7,8 @@ import { loadStoryInputDraft, saveStoryInputDraft } from "@/lib/story-input-draf
 export function useStoryInputDraft(sessionId: string, field?: RefObject<HTMLTextAreaElement | null>) {
   const [initial] = useState(() => loadStoryInputDraft(sessionId));
   const latest = useRef(initial);
-  const [hasDraft, setHasDraft] = useState(() => Boolean(initial.trim()));
+  const occupied = useRef(/\S/.test(initial));
+  const [hasDraft, setHasDraft] = useState(occupied.current);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const saved = useRef(initial);
   const flush = useCallback(() => {
@@ -16,15 +17,21 @@ export function useStoryInputDraft(sessionId: string, field?: RefObject<HTMLText
     saveStoryInputDraft(sessionId, latest.current);
     saved.current = latest.current;
   }, [sessionId]);
-  const setDraft = useCallback((next: SetStateAction<string>) => {
+  const setDraft = useCallback((next: SetStateAction<string>, source?: HTMLTextAreaElement, composing = false) => {
     const value = typeof next === "function" ? next(latest.current) : next;
-    latest.current = value;
     const node = field?.current;
-    if (node && node.value !== value) node.value = value;
-    setHasDraft(Boolean(value.trim()));
+    if (node && node !== source && node.value !== value) node.value = value;
+    latest.current = value;
+    const filled = /\S/.test(value);
+    if (occupied.current !== filled) {
+      occupied.current = filled;
+      setHasDraft(filled);
+    }
     clearTimeout(timer.current);
     if (!value) flush();
-    else timer.current = setTimeout(flush, 350);
+    // Keep latest in memory; blur, pagehide, visibility change and unmount
+    // still flush immediately. Avoid writing every intermediate IME syllable.
+    else timer.current = setTimeout(flush, composing ? 2000 : value.length > 120 ? 950 : 350);
   }, [field, flush]);
   useEffect(() => {
     // Keyboard/candidate-bar resizes are layout events, not persistence boundaries.

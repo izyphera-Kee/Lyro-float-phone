@@ -667,15 +667,16 @@ const StoryComposer = memo(function StoryComposer({
         onCompositionStart={() => { composing.current = true; }}
         onCompositionEnd={event => {
           composing.current = false;
-          setDraft(event.currentTarget.value);
+          setDraft(event.currentTarget.value, event.currentTarget);
           rememberSelection(event.currentTarget);
           resizeStoryComposerTextarea(event.currentTarget);
         }}
         onSelect={(event) => rememberSelection(event.currentTarget)}
         onKeyUp={(event) => rememberSelection(event.currentTarget)}
         onInput={(event) => {
-          setDraft(event.currentTarget.value);
-          if (composing.current || (event.nativeEvent as InputEvent).isComposing) return;
+          const active = composing.current || (event.nativeEvent as InputEvent).isComposing;
+          setDraft(event.currentTarget.value, event.currentTarget, active);
+          if (active) return;
           rememberSelection(event.currentTarget);
           resizeStoryComposerTextarea(event.currentTarget);
         }}
