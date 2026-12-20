@@ -14,28 +14,78 @@ function skippedInfo(total,reasons){
   }
   return "有跳过项 · 共 "+total+" 项"+(lines.length?"\n"+lines.join("，"):"")+"。本次保存不会删除原机内容。";
 }
+
+// Manual checkpoints need the same resume-time ownership check as automatic ones.
+// The existing guard arms that check without enabling background uploads.
+const guard="float.link.guard.v3", manual="float.link.manual.v6";
+const manualSaved=()=>localStorage.getItem(manual)==="1";
+const capable=()=>!!(navigator.locks?.request && window.Worker);
+function unguard(){
+  localStorage.removeItem(manual);
+  localStorage.removeItem(guard);
+}
+function details(info){
+  el("details").hidden=!info;
+  el("counts").textContent=info;
+  el("detailLabel").textContent="部分内容未包含 · 查看详情";
+}
 function mode(){
-  el("auto").textContent="自动保存进度 · "+(enabled()?"开":"关");
-  el("auto").setAttribute("aria-checked",String(enabled()));
-  const at=Number(localStorage.getItem("float.link.at.v3"));
-  // Display hint only. Never use this flag for access or for starting uploads.
-  if(pair?.seq && !waiting() && !enabled()){try{localStorage.setItem("float.link.manualHint.v5","1");}catch{}}
-  const standby=waiting(), active=enabled() && !standby && !!pair?.seq;
-  el("hint").textContent=standby ? "这台在等接续。开关会在接管后生效。查看本机记录不会换手机。" :
-    enabled()?"回到 Float 后，空闲时会自动保存。下面也可以单独保存一次。":"本机使用手动接续。两台手机可分别设置。";
-  el("check").textContent=active?"手动交接 · 检查进度":"检查进度";
-  el("check").classList.toggle("primary",!active);
-  el("saveNow").hidden=el("saveHelp").hidden=el("receipt").hidden=!active;
+  const standby=waiting(), first=!pair?.seq, owner=!!pair && !standby && !first;
+  const active=owner && !preview && !offer;
+  const on=enabled(), auto=el("auto");
+  const recovering=!!localStorage.getItem(guard)&&!manualSaved()&&!on;
+  const ready=active && !recovering;
+  if(owner && !on){try{localStorage.setItem("float.link.manualHint.v5","1");}catch{}}
+  el("hero").dataset.state=standby?"waiting":first?"setup":"owner";
+  el("headline").textContent=standby?"本机只读":first?"连接两台手机":preview?"确认换手机？":"本机可以聊天";
+  el("intro").textContent=standby?"只想翻旧记录，点「返回只读桌面」就好。":
+    first?"首次配对前，请先在两台手机上导入同一份基础备份。":
+    preview?"交接后，本机将暂时只能看旧记录。":"保存后仍在本机聊。想换手机时，先保存并退出，再去另一台点「在这台继续」。";
+  el("config").hidden=!pair;
+  el("escape").hidden=el("view").hidden=!standby;
+  el("back").hidden=standby;
+  el("back").textContent=owner?"返回 Float 聊天":"返回 Float";
+  el("controls").hidden=!ready || !capable();
+  el("directWrap").hidden=!ready || on || manualSaved();
+  el("remove").hidden=!active || (!manualSaved() && !recovering);
+  el("more").hidden=!standby && el("directWrap").hidden && el("remove").hidden;
+  el("privacy").hidden=!ready;
+  if(standby)el("consent").hidden=true;
+  el("check").hidden=!pair || !!preview || (owner && !recovering);
+  el("check").classList.toggle("primary",!offer && el("recall").hidden);
+  el("check").textContent=first && !standby?"准备首次交接":"刷新进度";
+  auto.textContent="自动保存 · "+(on?"开":"关");
+  auto.setAttribute("aria-checked",String(on));
+  el("hint").textContent=on?"回到 Float 后，空闲时自动保存。":"需要保存时，点下方按钮就好。";
+  el("saveNow").hidden=!ready || !el("consent").hidden;
+  el("saveHelp").textContent=on?"手动保存时，请等保存时间更新再退出。":"保存后重新打开 Float 需联网核对进度。";
+  if(ready && !capable()){
+    el("more").open=true;
+    el("directWrap").hidden=false;el("more").hidden=false;
+    progress("当前浏览器暂不支持自动保存。换机请用下方的直接交接。");
+  }
+  if(owner && el("error").textContent){
+    el("hero").dataset.state="error";
+    el("headline").textContent="请先核对进度";
+    el("intro").textContent="请保留两台手机的记录，联网后刷新进度。";
+    el("back").textContent="返回 Float";
+    el("check").hidden=false;
+    el("controls").hidden=true;
+    el("directWrap").hidden=true;
+    el("more").hidden=el("remove").hidden;
+  }
   if(!active)return;
+  const at=Number(localStorage.getItem("float.link.at.v3"));
   const msg=localStorage.getItem("float.link.note.v4");
   const failed=localStorage.getItem("float.link.error.v3");
   const receipt=el("receipt");
   let reasons;
   try{reasons=JSON.parse(localStorage.getItem("float.link.counts.v4")||"null");}catch{}
-  const skipped=skippedInfo(Number(localStorage.getItem("float.link.omit.v3")),reasons);
+  details(at?skippedInfo(Number(localStorage.getItem("float.link.omit.v3")),reasons):"");
+  receipt.hidden=false;
   receipt.dataset.kind=failed?"warn":at?"ok":"pending";
-  receipt.textContent=(at?"上次保存成功 · "+stamp(at)+(skipped?"\n"+skipped:""):"本机还没有确认过保存成功。")+
-    (msg?"\n"+msg:failed?"\n最近一次保存未确认，请点「立即保存进度」。":"");
+  receipt.textContent=(at?"上次保存成功 · "+stamp(at):"还没有本机的保存时间")+
+    (msg?"\n"+msg:failed?"\n本次保存未确认，请重试。":"");
 }
 function clearReceipt(){
   for(const key of ["at.v3","omit.v3","note.v4","error.v3","counts.v4"])localStorage.removeItem("float.link."+key);
@@ -43,15 +93,23 @@ function clearReceipt(){
 const stamp=t=>new Date(t).toLocaleString("zh-CN",{hour12:false});
 const progress=text=>{el("status").textContent=text;};
 const home=()=>location.replace("/");
-function exitState(){
-  const waiting=localStorage.getItem(parked)==="1";
-  el("escape").hidden=!waiting;
-  el("back").hidden=waiting;
-  el("view").hidden=!waiting;
-  mode();
+
+// Use an in-page confirmation even inside app web views without native alerts.
+function ask(text,action){
+  const dialog=el("question");
+  if(!dialog.showModal)return Promise.resolve(window.confirm(text));
+  el("prompt").textContent=text;
+  el("yes").textContent=action;
+  dialog.returnValue="";
+  return new Promise(resolve=>{
+    dialog.onclose=()=>resolve(dialog.returnValue==="yes");
+    el("yes").onclick=()=>dialog.close("yes");
+    el("no").onclick=()=>dialog.close();
+    dialog.showModal();
+  });
 }
 function lockUI(busy){
-  for(const b of document.querySelectorAll("button"))b.disabled=busy;
+  for(const b of document.querySelectorAll("main button"))b.disabled=busy;
 }
 async function run(fn){
   if(busy)return;
@@ -65,36 +123,36 @@ async function run(fn){
   }
   catch(e){
     el("error").onclick=()=>location.reload();
-    progress("");preview=null;el("go").hidden=true;el("recall").hidden=true;resetTake();
+    el("paired").hidden=false;el("warn").textContent="";details("");progress("");preview=null;el("go").hidden=true;el("recall").hidden=true;resetTake();
     el("error").textContent=e.name==="OperationError"?"加密包验证失败，保留原数据。":
       e instanceof TypeError||e.name==="TimeoutError"?"连接未完成，联网后请重新检查进度。":
       e.name==="QuotaExceededError"?"空间不足。请保留原机和备份，腾出空间后重新检查。":
       e.name==="Error"?e.message:"本次操作中断，请重新检查进度。";
-  }finally{busy=false;lockUI(false);exitState();}
+  }finally{busy=false;lockUI(false);mode();}
 }
 async function show(){
   el("setup").hidden=!!pair;el("paired").hidden=!pair;
   if(!pair)return;
   link=await channel(pair.secret);
   el("finger").textContent=link.fingerprint;
-  el("config").open=pair.first&&!pair.seq;
-  el("label").textContent="已配对 · "+(pair.first?"最初配对的手机":"第二台手机");
+  el("config").open=pair.first&&!pair.seq&&!waiting();
+
   el("secret").hidden=!pair.first;
 }
 function act(id,fn){el(id).onclick=()=>run(fn);}
 el("back").onclick=home;
 el("view").onclick=()=>location.replace("/?review=local");
-el("local").onclick=()=>{localStorage.removeItem("float.link.manualHint.v5");localStorage.removeItem(pref);localStorage.removeItem("float.link.guard.v3");localStorage.removeItem(parked);home();};
+el("local").onclick=()=>{localStorage.removeItem("float.link.manualHint.v5");localStorage.removeItem(pref);unguard();localStorage.removeItem(parked);home();};
 act("start",async()=>{
   pair=createPair();await save(pair);await show();
-  progress("先登记公开指纹，然后检查进度。只生成配对码不会上传记录。");
+  progress("先登记公开指纹，然后点「准备首次交接」。只生成配对码不会上传记录。");
 });
 act("join",async()=>{
   const proposed=createPair(el("code").value);
   el("code").value="";
   const state=await inspect(proposed,await channel(proposed.secret));
   if(state.mode!=="receive")throw new Error("请先从原手机发出进度。");
-  await save(proposed);pair=proposed;await show();progress("配对成功，点检查进度。");
+  await save(proposed);pair=proposed;localStorage.setItem(parked,"1");await show();await check("peek");
 });
 act("copy",async()=>{
   await navigator.clipboard.writeText(link.fingerprint);progress("已复制公开指纹。");
@@ -102,34 +160,38 @@ act("copy",async()=>{
 act("secret",async()=>{
   await navigator.clipboard.writeText("FLOAT1-"+pair.secret);progress("已复制私密配对码，请仅传给自己的另一台手机。");
 });
-el("auto").onclick=()=>{
+
+async function withdraw(){
+  resetTake();preview=null;el("go").hidden=true;
+  localStorage.setItem(guard,"1");
+  localStorage.removeItem(manual);
+  localStorage.removeItem(pref);
+  el("consent").hidden=true;
+  progress("正在撤回保存的进度…");
+  pair=await readState();
+  if(!waiting() && !await clearSaved(pair,link))localStorage.setItem(parked,"1");
+  unguard();clearReceipt();
+  progress(waiting()?"进度已在另一台，请刷新。":"已改为手动保存，本机记录保留。");
+}
+act("remove",async()=>{
+  if(waiting() || enabled() || !localStorage.getItem(guard))return;
+  if(await ask("撤回本站上的进度？本机记录会保留。","撤回保存"))await withdraw();
+});
+el("auto").onclick=async()=>{
+  if(!pair?.seq || busy || waiting())return;
   if(enabled()){
-    localStorage.removeItem(pref);
-    el("consent").hidden=true;mode();
-    run(async()=>{
-      resetTake();preview=null;el("go").hidden=true;
-      if(!waiting()){
-        localStorage.setItem("float.link.guard.v3","1");
-        progress("已停止自动保存，正在撤回已保存的进度…");
-        pair=await readState();
-        if(!await clearSaved(pair,link))localStorage.setItem(parked,"1");
-      }
-      localStorage.removeItem("float.link.guard.v3");
-      clearReceipt();
-      progress("本机已改回手动接续。");
-    });
+    if(await ask("关闭后会撤回本站上的接续进度。本机记录会保留，之后可手动保存。","改为手动保存"))run(withdraw);
     return;
   }
-  if(!navigator.locks?.request || !window.Worker){el("hint").textContent="当前浏览器仅支持手动接续。";return;}
-  if(!pair.seq){el("hint").textContent="请先完成首次手动接续。";return;}
+  if(!capable())return;
   el("consent").hidden=!el("consent").hidden;
-  el("consent").open=true;
+  el("consent").open=true;mode();
 };
 el("enable").onclick=()=>{
-  if(!pair.seq || el("consent").hidden)return;
+  if(!pair?.seq || el("consent").hidden || waiting())return;
   localStorage.setItem(pref,"1");
+  unguard();
   el("consent").hidden=true;mode();
-  if(waiting())resume();
 };
 function summary(keys){
   const counts=new Map();
@@ -141,80 +203,89 @@ function summary(keys){
   }
   return [...counts].map(([k,n])=>k+" "+n+" 条").join("、");
 }
+
 async function transfer(){
   if(!preview)throw new Error("请重新检查进度。");
   const plan=preview;
   const current=await readState();
   if(!current||current.seq!==pair.seq||current.device!==pair.device)throw new Error("本机进度已变化，请重新检查。");
-
-  preview=null;el("go").hidden=true;
+  preview=null;el("go").hidden=true;details("");el("warn").textContent="";
   if(plan.mode==="send"){
-    await handoff(pair,link,plan,progress);
-    el("recall").hidden=true;
-    progress("已发出。请打开另一台 Float 接收。这台可以关闭或仅查看本机记录。");
+    // Only fresh direct offers with no existing snapshot use the rollback path.
+    const reversible=!!(pair.seq && !plan.head?.snap);
+    await handoff(pair,link,plan,progress,reversible);
+    el("recall").hidden=!reversible;
+    progress("已发出。请在另一台打开接续页，点「在这台继续」。");
   }else{
     await accept(pair,link,plan,progress);
-    progress("已接收。点返回 Float 继续。");
-    clearReceipt();
+    unguard();clearReceipt();
+    progress("已经接好，可以回去聊天了。");
   }
 }
 let offer;
 function resetTake(){
-  offer=null;el("take").hidden=true;el("safety").hidden=true;el("closed").checked=false;
+  offer=null;el("take").hidden=el("exitHelp").hidden=true;
 }
-async function check(action="manual"){
+async function check(action="peek"){
   const previously=offer;
   resetTake();
-  preview=null;el("go").hidden=true;el("recall").hidden=true;el("warn").textContent="";
+  preview=null;el("go").hidden=true;el("recall").hidden=true;el("warn").textContent="";details("");
+  el("more").open=false;
   progress("正在检查…");
   pair=await readState();
   if(!pair)throw new Error("请重新打开接续页。");
   link=await channel(pair.secret);
   const s=await inspect(pair,link);
-  if(action==="take" && (!s.snapshot || s.rev!==previously?.rev))throw Error("另一台刚更新了进度，请重新检查保存时间。");
+  if(action==="take" && (!s.snapshot || s.rev!==previously?.rev))throw Error("另一台刚更新了进度，请刷新后核对保存时间。");
   if(s.snapshot && action!=="take"){
-    localStorage.setItem(parked,"1");
-    offer=s;
-    progress("另一台已保存 · "+stamp(s.head.at)+"\n自上次交接以来有 "+s.head.count+" 条变动。");
-    el("warn").textContent="仅包含这次保存时读到的记录。更新的消息可能还在原机。时间偏早时，请先在原机手动交接。"+
-      (s.head.omitted?"\n"+skippedInfo(s.head.omitted,s.head.reasons):"");
-    el("safety").hidden=false;el("take").hidden=false;return;
+    localStorage.setItem(parked,"1");offer=s;
+    progress("另一台保存于 "+stamp(s.head.at));
+    details(skippedInfo(s.head.omitted,s.head.reasons));
+    el("exitHelp").hidden=false;el("take").hidden=false;return;
   }
   if(s.mode==="wait"){
     localStorage.setItem(parked,"1");
     el("recall").hidden=!(s.head.stage==="offer" && pair.undo?.id===s.head.id);
-    progress(s.head.stage==="offer"?"已发出，等待另一台接收。":"当前由另一台聊天。还没查到它保存的新进度。请在那台点「立即保存进度」，然后在这里重新检查。");return;
+    progress(s.head.stage==="offer"?"已发出。请在另一台打开接续页，点「在这台继续」。":
+      s.head.stage==="receiving"?"另一台正在接收，请在那台完成接收。":"还没看到新的保存。请在另一台点「立即保存进度」，再回来刷新。");
+    return;
   }
   if(s.mode==="send"){
     localStorage.removeItem(parked);
-    if(action==="peek"){progress("进度已在本机。点返回 Float 继续。");return;}
+    if(action!=="send" || (pair.seq && (enabled() || manualSaved() || s.head?.snap))){
+      progress("进度已在本机，可以返回 Float。");return;
+    }
   }else localStorage.setItem(parked,"1");
-  if(action==="peek" && s.mode==="receive"){
-    progress("有待接收的进度。请点「检查进度」核对内容。");return;
-  }
   preview=await prepare(pair,link,progress,s);
   const send=preview.mode==="send";
   if(send){
-    progress("待发送 "+preview.changes.length+" 条记录。"+(pair.seq?"":"首次会发送支持的完整文字记录。")+"\n包含聊天、剧情、记忆和部分插件数据。");
-    el("warn").textContent="旧媒体沿用原备份 "+preview.old+" 项，缺失或过大 "+preview.missing+" 项，过滤 "+preview.skipped+" 项。"+(preview.deletions?"本机缺少 "+preview.deletions+" 条旧记录，另一台将保留原件。":"");
+    progress("将加密发送 "+preview.changes.length+" 条记录到本站 Netlify。请先等回复生成完成，并关闭其他 Float 窗口。");
+    details(skippedInfo(preview.missing+preview.skipped,preview.reasons));
+    el("warn").textContent=preview.deletions?"另一台会保留本机缺少的 "+preview.deletions+" 条旧记录。":"";
   }else{
-    progress("新增 "+preview.writes.filter(w=>w.before===undefined).length+" 条，更新 "+preview.writes.filter(w=>w.before!==undefined).length+" 条。");
-    el("warn").textContent=(preview.conflicts.length?"有 "+preview.conflicts.length+" 条差异会跳过，两边各自保留。\n"+summary(preview.conflicts):"未发现需要跳过的冲突。")+
-      (s.head.omitted?"\n发送方有 "+s.head.omitted+" 项被过滤、缺失或过大，未传入。请保留原备份。":"");
+    progress("另一台已交接 · "+stamp(s.head.at)+(preview.writes.length?"\n将写入 "+preview.writes.length+" 条记录。":"\n记录无需更新，确认后就能在本机聊。"));
+    el("warn").textContent=preview.conflicts.length?"有 "+preview.conflicts.length+" 条差异，双方各自保留。\n"+summary(preview.conflicts):"";
+    details(skippedInfo(s.head.omitted,s.head.reasons));
   }
-  el("go").textContent=send?"加密发送到本站，交给另一台":"确认接收，保留冲突项";
+  el("go").textContent=send?"确认交接，本机变只读":preview.conflicts.length?"保留双方差异，在这台继续":"在这台继续";
   el("go").hidden=false;
   if(action==="take" && !preview.conflicts.length && !document.hidden)await transfer();
 }
 act("saveNow",async()=>{
-  if(!enabled()||waiting()||!pair?.seq)return;
+  if(!capable()||waiting()||!pair?.seq)return;
+  const auto=enabled();
+  if(!auto && !manualSaved() && !await ask("将聊天、剧情、记忆、部分插件和新媒体加密保存到本站 Netlify，供另一台接续。之后打开 Float 需联网核对。","仅保存这一次"))return;
   resetTake();preview=null;el("go").hidden=true;el("warn").textContent="";
   progress("正在核对本机记录并加密保存，请保持本页打开…");
   const own=async lock=>{
     if(!lock)throw Error("另一项保存还在进行，请稍后再试。");
     pair=await readState();
-    if(!pair?.seq || waiting() || !enabled())throw Error("使用状态已改变，请重新打开接续页。");
+    if(!pair?.seq || waiting() || auto!==enabled())throw Error("使用状态已改变，请重新打开接续页。");
     link=await channel(pair.secret);
+    if(!auto){
+      localStorage.setItem(guard,"1");
+      localStorage.setItem(manual,"1");
+    }
     const result=await checkpoint(pair,link,k=>localStorage.getItem(k)!==null,()=>!document.hidden);
     if(result.away){
       localStorage.setItem(parked,"1");progress("当前进度在另一台，请检查进度。");return;
@@ -227,8 +298,8 @@ act("saveNow",async()=>{
     localStorage.setItem("float.link.counts.v4",JSON.stringify(result.reasons||{}));
     localStorage.removeItem("float.link.error.v3");
     localStorage.removeItem("float.link.note.v4");
-    progress("已保存并核对成功 · "+stamp(result.at)+"。可以返回 Float 继续聊。");
-    
+    progress("已核对成功，可以返回 Float。");
+
   };
   try{
     await navigator.locks.request("ai-phone-cloud-backup-v1",{ifAvailable:true},lock=>{
@@ -242,19 +313,26 @@ act("saveNow",async()=>{
     throw e;
   }
 });
-act("check",()=>check());
+
+act("check",async()=>{
+  if(localStorage.getItem(guard) && !manualSaved() && !enabled() && !waiting())return withdraw();
+  return check(!pair?.seq && !waiting()?"send":"peek");
+});
+act("direct",()=>check("send"));
 act("go",()=>transfer());
 act("take",async()=>{
-  if(!el("closed").checked){progress("请先退出原机 Float，再勾选上方确认框。保存时间 "+stamp(offer.head.at));return;}
-  await check("take");
+  if(offer && await ask("请先退出另一台的 Float。\n将从 "+stamp(offer.head.at)+" 的进度继续。","已退出，在这台继续"))await check("take");
 });
 act("recall",async()=>{
   pair=await readState();await recall(pair,link);
-  el("recall").hidden=true;progress("进度已取回，可以返回 Float。");
+  el("recall").hidden=true;progress("已取消交接，可以返回 Float。");
 });
 function resume(){
-  if(pair?.seq && waiting()&&!busy&&!preview&&!offer&&!document.hidden&&!el("config").open)
-    run(()=>check("peek"));
+  if(!pair?.seq || busy || preview || offer || document.hidden || el("config").open || el("question").open)return;
+  if(waiting() || enabled() || manualSaved())run(async()=>{
+    await check("peek");
+    if(!waiting())progress("");
+  });
 }
 document.addEventListener("visibilitychange",resume);
 window.addEventListener("online",resume);
@@ -263,12 +341,14 @@ run(async()=>{
   pair=await readState();await show();
   localStorage.removeItem("float.link.auto.v2");sessionStorage.removeItem("float.link.leave.v2");
   if(!pair)return;
+
   if(waiting()){
-    progress("另一台持有进度。点「返回只读桌面」可查看本机记录。");
-    if(pair.seq && !document.hidden)await check("peek");
-  }else if(localStorage.getItem("float.link.guard.v3")){
-    if(await clearSaved(pair,link))progress("已撤回自动保存的进度。");
-    else localStorage.setItem(parked,"1");
-    localStorage.removeItem("float.link.guard.v3");
+    progress("正在等待另一台的进度。");
+    if(!document.hidden)await check("peek");
+  }else if(localStorage.getItem(guard) && !manualSaved() && !enabled()){
+    await withdraw();
+  }else if(pair.seq && (enabled()||manualSaved()) && !document.hidden){
+    await check("peek");
+    if(!waiting())progress("");
   }
 });
