@@ -199,7 +199,13 @@ export function ChatReasoningVisibilityController() {
     };
 
     syncAll();
-    const observer = new MutationObserver(scheduleSync);
+    const observer = new MutationObserver(records => {
+      // Draft buttons, sticker results and native editing do not change
+      // reasoning rows. Still process mixed batches and new chat mounts.
+      if (records.every(({ target }) => target instanceof Element &&
+        target.closest(".chat-input-bar, .story-composer"))) return;
+      scheduleSync();
+    });
     observer.observe(document.body, { childList: true, subtree: true });
 
     return () => {
