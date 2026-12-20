@@ -4,34 +4,74 @@ import { useEffect, useState } from "react";
 import { FloatReview } from "./float-review";
 import { MainApp } from "@/components/main-app";
 
+const link = () => location.replace("/float-link.html");
+
 export default function HomePage() {
   const [review,setReview] = useState(false);
-  const [fallback, setFallback] = useState(false);
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    const check = () => {
-      try {
-        if (localStorage.getItem("float.link.parked.v1") === "1") {
-          if (location.pathname === "/" && new URLSearchParams(location.search).get("review")==="local") {
-            setReview(true);
-            return;
+  const [ready,setReady] = useState(false);
+  const [status,setStatus] = useState("");
+  const [attempt,retry] = useState(0);
+  useEffect(()=>{
+    let disposed=false,checking=false,worker:Worker|undefined;
+    let timer=0;
+    function check(){
+      if(disposed || checking || document.hidden)return;
+      if(location.pathname.startsWith("/float-link")){
+        setStatus("接续页面暂时打不开，请联网后重新加载。");return;
+      }
+      try{
+        if(localStorage.getItem("float.link.parked.v1")==="1"){
+          if(location.pathname==="/" && new URLSearchParams(location.search).get("review")==="local"){
+            setReview(true);return;
           }
-          if (!location.pathname.startsWith("/float-link")) window.location.replace("/float-link.html");
-          else setFallback(true);
-          return;
+          link();return;
         }
-      } catch { /* Original local mode remains available. */ }
-      setReady(true);
-    };
+        if(localStorage.getItem("float.link.save.v3")!=="1" && localStorage.getItem("float.link.guard.v3")!=="1"){ setReady(true);return; }
+      }catch{setReady(true);return;}
+      checking=true;setStatus("正在核对哪台手机可以继续聊…");
+      function finish(result:{away?:boolean;retry?:boolean;failed?:boolean}){
+        clearTimeout(timer);worker?.terminate();checking=false;
+        if(disposed)return;
+        if(result.retry){timer=window.setTimeout(check,500);return;}
+        if(result.failed){setStatus("未能核实进度。请联网重试，或打开接续页查看。");return;}
+        if(result.away){
+          localStorage.setItem("float.link.parked.v1","1");
+          link();return;
+        }
+        setReady(true);setStatus("");
+      }
+      try{
+        worker=new Worker("/float-idle.mjs?v=31",{type:"module"});
+        worker.onmessage=e=>finish(e.data);
+        worker.onerror=()=>finish({failed:true});
+        timer=window.setTimeout(()=>finish({failed:true}),12000);
+        worker.postMessage({check:true});
+      }catch{finish({failed:true});}
+    }
+    const shown=(event:PageTransitionEvent)=>{if(event.persisted)check();};
     check();
-    window.addEventListener("pageshow", check);
-    return () => window.removeEventListener("pageshow", check);
-  }, []);
-  if (review) return <FloatReview />;
-  if (fallback) return <main style={{padding:"15vh 24px"}}>
-    <p>接续页面暂时打不开。请联网后重试，或先关闭另一台 Float 再单独继续。</p>
-    <button onClick={() => location.reload()}>重新加载</button>
-    <button onClick={() => {localStorage.removeItem("float.link.parked.v1");location.replace("/");}}>单独使用本机</button>
-  </main>;
-  return ready ? <MainApp /> : null;
+    document.addEventListener("visibilitychange",check);
+    window.addEventListener("pageshow",shown);
+    window.addEventListener("online",check);
+    window.addEventListener("storage",checkParked);
+    function checkParked(e:StorageEvent){if(e.key==="float.link.parked.v1" && e.newValue==="1")check();}
+    return ()=>{
+      disposed=true;clearTimeout(timer);worker?.terminate();
+      document.removeEventListener("visibilitychange",check);
+      window.removeEventListener("pageshow",shown);
+      window.removeEventListener("online",check);
+      window.removeEventListener("storage",checkParked);
+    };
+  },[attempt]);
+  if(review)return <FloatReview/>;
+  return <>
+    {ready && <div style={{display:"contents"}} inert={!!status}><MainApp/></div>}
+    {status && <main data-progress-check style={{position:"fixed",inset:0,zIndex:2147483647,padding:"32vh 24px 0",background:"#fcfaf2",color:"#29484e",textAlign:"center"}}>
+      <p>{status}</p>
+      {status.includes("重") && <div style={{marginTop:20,display:"flex",justifyContent:"center",gap:24}}>
+        <button onClick={()=>location.pathname.startsWith("/float-link")?location.reload():retry(a=>a+1)}>重试</button>
+        <button onClick={link}>打开接续页</button>
+      </div>}
+    </main>}
+  </>;
 }
