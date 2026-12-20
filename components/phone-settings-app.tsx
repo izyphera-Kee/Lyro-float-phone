@@ -133,7 +133,7 @@ function armTypingProbe() {
         }
     };
     let framesObserver: PerformanceObserver | undefined;
-    let maxRender = 0, maxScript = 0, maxLayout = 0, scriptLabel = "";
+    let maxRender = 0, maxScript = 0, maxLayout = 0, scriptLabel = "", scriptAt = 0;
     let editStart = -1, slowestEdit = 0, paired = 0, maxLength = 0;
     const countEdit = (event: Event) => {
         if (event.type === "beforeinput") {
@@ -146,7 +146,7 @@ function armTypingProbe() {
     const blurred = () => { pause(); report(); };
     type FrameEntry = PerformanceEntry & {
         renderStart?: number;
-        scripts?: Array<{ duration: number; forcedStyleAndLayoutDuration?: number; sourceURL?: string; sourceCharPosition?: number; invoker?: string }>;
+        scripts?: Array<{ startTime?: number; duration: number; forcedStyleAndLayoutDuration?: number; sourceURL?: string; sourceCharPosition?: number; invoker?: string }>;
     };
     function inspectFrames(entries: PerformanceEntry[]) {
         for (const entry of entries as FrameEntry[]) {
@@ -156,10 +156,11 @@ function armTypingProbe() {
                 maxLayout = Math.max(maxLayout, script.forcedStyleAndLayoutDuration ?? 0);
                 if (script.duration <= maxScript) continue;
                 maxScript = script.duration;
+                scriptAt = elapsed + (script.startTime ?? entry.startTime) - started;
                 // Only retain a static build identifier and offset, never a URL or arbitrary event name.
                 const chunk = script.sourceURL?.match(/\/_next\/static\/chunks\/(?:[a-z0-9_-]+\/)*([a-f0-9-]{5,64})\.js(?:[?#]|$)/i)?.[1];
                 const source = script.invoker ?? "";
-                const category = /setInterval|setTimeout/.test(source) ? "定时器" : /requestAnimationFrame/.test(source) ? "帧回调"
+                const category = /^Window\.fetch\.(then|catch)$/.test(source) ? "请求回调" : /setInterval|setTimeout/.test(source) ? "定时器" : /requestAnimationFrame/.test(source) ? "帧回调"
                     : /MessagePort/.test(source) ? "消息任务" : /:input|:beforeinput|:composition/.test(source) ? "输入" : "脚本";
                 scriptLabel = category + (chunk ? " " + chunk + "@" + (script.sourceCharPosition ?? -1) : "");
             }
@@ -287,7 +288,7 @@ function armTypingProbe() {
             "输入框峰值（含拼音） " + maxLength + " 字符，编辑前后事件间隔最长 " + (paired ? ms(slowestEdit) : "无样本"),
             "最长排队 " + ms(maxQueue),
             ...(gotFrames ? ["慢帧中渲染阶段最长 " + ms(maxRender) + "，强制布局最长 " + ms(maxLayout),
-                maxScript ? "最慢" + scriptLabel + " · " + ms(maxScript) : "慢帧中无可识别脚本"] : ["设备未提供慢帧来源"]),
+                maxScript ? "最慢" + scriptLabel + " · " + ms(maxScript) + "（累计第 " + (scriptAt/1000).toFixed(1) + " 秒开始）" : "慢帧中无可识别脚本"] : ["设备未提供慢帧来源"]),
             "输入到下一帧 P95 " + (delays.length ? ms(delays[Math.ceil(delays.length*.95)-1]) : "无样本"),
             "输入到下一帧最慢 " + (delays.length ? ms(peak) + "（累计第 " + (peakAt/1000).toFixed(1) + " 秒）" : "无样本"),
             "每段首秒最长帧间隔 " + ms(opening) + "，之后 " + ms(typing),
