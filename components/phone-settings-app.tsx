@@ -120,6 +120,36 @@ function armTypingProbe() {
     let events = 0, pending = -1, maxQueue = 0, viewportEvents = 0, longTasks = 0, longest = 0;
     let low = Infinity, high = 0, maxOffset = 0, clearance: number | null = null;
     let observer: PerformanceObserver | undefined;
+    let before = 0, starts = 0, ends = 0, lostFocus = false;
+    let framesObserver: PerformanceObserver | undefined;
+    let maxRender = 0, maxScript = 0, maxLayout = 0, scriptLabel = "";
+    const countEdit = (event: Event) => {
+        if (event.type === "beforeinput") before++;
+        else if (event.type === "compositionstart") starts++;
+        else if (event.type === "compositionend") ends++;
+    };
+    const blurred = () => { lostFocus = true; finish(); };
+    type FrameEntry = PerformanceEntry & {
+        renderStart?: number;
+        scripts?: Array<{ duration: number; forcedStyleAndLayoutDuration?: number; sourceURL?: string; sourceCharPosition?: number; invoker?: string }>;
+    };
+    function inspectFrames(entries: PerformanceEntry[]) {
+        for (const entry of entries as FrameEntry[]) {
+            if (entry.startTime < started) continue;
+            if (entry.renderStart) maxRender = Math.max(maxRender, entry.startTime + entry.duration - entry.renderStart);
+            for (const script of entry.scripts ?? []) {
+                maxLayout = Math.max(maxLayout, script.forcedStyleAndLayoutDuration ?? 0);
+                if (script.duration <= maxScript) continue;
+                maxScript = script.duration;
+                // Only retain a static build identifier and offset, never a URL or arbitrary event name.
+                const chunk = script.sourceURL?.match(/\/_next\/static\/chunks\/(?:[a-z0-9_-]+\/)*([a-f0-9-]{5,64})\.js(?:[?#]|$)/i)?.[1];
+                const source = script.invoker ?? "";
+                const category = /setInterval|setTimeout/.test(source) ? "定时器" : /requestAnimationFrame/.test(source) ? "帧回调"
+                    : /MessagePort/.test(source) ? "消息任务" : /:input|:beforeinput|:composition/.test(source) ? "输入" : "脚本";
+                scriptLabel = category + (chunk ? " " + chunk + "@" + (script.sourceCharPosition ?? -1) : "");
+            }
+        }
+    }
     const delays: number[] = [];
     const viewport = window.visualViewport;
     let timer = window.setTimeout(() => finish(), 120000);
@@ -174,7 +204,14 @@ function armTypingProbe() {
         viewport?.addEventListener("resize", viewportChanged);
         viewport?.addEventListener("scroll", viewportChanged);
         document.addEventListener("input", input, true);
-        field.addEventListener("blur", finish);
+        try {
+            if (typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes?.includes("long-animation-frame")) {
+                framesObserver = new PerformanceObserver(list => inspectFrames(list.getEntries()));
+                framesObserver.observe({ entryTypes: ["long-animation-frame"] });
+            }
+        } catch { framesObserver?.disconnect(); framesObserver = undefined; }
+        for (const name of ["beforeinput", "compositionstart", "compositionend"]) field.addEventListener(name, countEdit);
+        field.addEventListener("blur", blurred);
         frame = requestAnimationFrame(tick);
         publishTypingReport("正在测量，连续打字约 12 秒后回到这里查看。");
     }
@@ -185,7 +222,12 @@ function armTypingProbe() {
         document.removeEventListener("visibilitychange", visibility);
         window.removeEventListener("pagehide", finish);
         document.removeEventListener("input", input, true);
-        field?.removeEventListener("blur", finish);
+        for (const name of ["beforeinput", "compositionstart", "compositionend"]) field?.removeEventListener(name, countEdit);
+        field?.removeEventListener("blur", blurred);
+        if (framesObserver) {
+            inspectFrames(framesObserver.takeRecords());
+            framesObserver.disconnect();
+        }
         viewport?.removeEventListener("resize", viewportChanged);
         viewport?.removeEventListener("scroll", viewportChanged);
         observer?.disconnect();
@@ -198,7 +240,10 @@ function armTypingProbe() {
         const size = window.innerWidth + "×" + window.innerHeight;
         publishTypingReport([
             kind + " · " + mode + " · " + size + " · " + ((performance.now()-started)/1000).toFixed(1) + "秒",
-            "输入事件 " + events + " 次，最长排队 " + ms(maxQueue),
+            "编辑前 " + before + "，输入 " + events + "，选词开始/结束 " + starts + "/" + ends,
+            "最长排队 " + ms(maxQueue) + (lostFocus ? " · 失焦结束" : !field.isConnected ? " · 输入框已移除" : ""),
+            ...(framesObserver ? ["慢帧中渲染阶段最长 " + ms(maxRender) + "，强制布局最长 " + ms(maxLayout),
+                maxScript ? "最慢" + scriptLabel + " · " + ms(maxScript) : "慢帧中无可识别脚本"] : ["设备未提供慢帧来源"]),
             "输入到下一帧 P95 " + (delays.length ? ms(delays[Math.ceil(delays.length*.95)-1]) : "无样本"),
             "首秒最长帧间隔 " + ms(opening) + "，之后 " + ms(typing),
             "首秒后 ≥50ms 帧间隔 " + missed + " 次",
@@ -241,7 +286,7 @@ function TypingDiagnostics() {
     const action: CSSProperties = { minHeight: 40, borderRadius: 12, padding: "8px 14px", border: "1px solid currentColor", color: "inherit", background: "transparent", font: "inherit" };
     return <section style={{padding: 16, borderRadius: 18, background: "var(--c-card)", color: "var(--c-text)", fontSize: 14, lineHeight: 1.6}}>
         <strong>打字流畅度</strong>
-        <div style={{margin: "6px 0 10px"}}>轻量模式在打字时简化输入栏特效，刷新后恢复。诊断只统计本机耗时和尺寸，不读取文字，不上传。</div>
+        <div style={{margin: "6px 0 10px"}}>轻量模式在打字时简化输入栏特效，刷新后恢复。诊断只在本机统计耗时、尺寸、事件次数和脚本位置，不读取文字，不上传。</div>
         <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
             <button type="button" style={action} aria-pressed={light} disabled={!!stopTypingProbe} onClick={toggleLight}>{light ? "关闭轻量模式" : "开启轻量模式"}</button>
             <button type="button" style={action} onClick={() => stopTypingProbe ? stopTypingProbe() : armTypingProbe()}>{stopTypingProbe ? "结束测量" : "测一下卡顿"}</button>

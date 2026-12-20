@@ -490,6 +490,8 @@ const StoryComposer = memo(function StoryComposer({
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const { latest, hasDraft, setDraft, flush } = useStoryInputDraft(sessionId, textareaRef);
+  const initialDraft = useRef(latest.current);
+  const composing = useRef(false);
   const [quickPanelOpen, setQuickPanelOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [photo, setPhoto] = useState<File>();
@@ -667,17 +669,26 @@ const StoryComposer = memo(function StoryComposer({
       <textarea
         ref={textareaRef}
         rows={1}
-        defaultValue={latest.current}
+        defaultValue={initialDraft.current}
         onFocus={(event) => { resizeStoryComposerTextarea(event.currentTarget); rememberSelection(event.currentTarget); }}
-        onBlur={flush}
+        onBlur={() => { composing.current = false; flush(); }}
+        onCompositionStart={() => { composing.current = true; }}
+        onCompositionEnd={event => {
+          composing.current = false;
+          setDraft(event.currentTarget.value);
+          rememberSelection(event.currentTarget);
+          resizeStoryComposerTextarea(event.currentTarget);
+        }}
         onSelect={(event) => rememberSelection(event.currentTarget)}
         onKeyUp={(event) => rememberSelection(event.currentTarget)}
-        onChange={(event) => {
-          setDraft(event.target.value);
+        onInput={(event) => {
+          setDraft(event.currentTarget.value);
+          if (composing.current || (event.nativeEvent as InputEvent).isComposing) return;
           rememberSelection(event.currentTarget);
           resizeStoryComposerTextarea(event.currentTarget);
         }}
         onKeyDown={(event) => {
+          if (composing.current || event.nativeEvent.isComposing) return;
           if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
             event.preventDefault();
             submit();
