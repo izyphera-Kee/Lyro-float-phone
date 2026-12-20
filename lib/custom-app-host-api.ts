@@ -2728,10 +2728,12 @@ export async function runDueCustomAppTasks(onNotice?: HostNotice): Promise<numbe
 async function runDueCustomAppTasksOnce(onNotice?: HostNotice): Promise<number> {
   await hydrateKvDb();
   const now = Date.now();
-  const apps = new Map(loadInstalledCustomApps().map(app => [app.id, app]));
   let tasks = loadCustomAppTasks();
   const due = tasks.filter(task => task.status === "pending" && new Date(task.runAt).getTime() <= now);
   if (due.length === 0) return 0;
+
+  // Avoid decoding installed HTML and inline assets on every idle timer and window focus.
+  const apps = new Map(loadInstalledCustomApps().map(app => [app.id, app]));
 
   let executed = 0;
   for (const queuedTask of due) {

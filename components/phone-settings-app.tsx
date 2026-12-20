@@ -314,7 +314,7 @@ function TypingDiagnostics() {
     };
     const action: CSSProperties = { minHeight: 40, borderRadius: 12, padding: "8px 14px", border: "1px solid currentColor", color: "inherit", background: "transparent", font: "inherit" };
     return <section style={{padding: 16, borderRadius: 18, background: "var(--c-card)", color: "var(--c-text)", fontSize: 14, lineHeight: 1.6}}>
-        <strong>打字流畅度</strong>
+        <strong>打字流畅度 · 12.20 B</strong>
         <div style={{margin: "6px 0 10px"}}>轻量模式在打字时简化输入栏特效，刷新后恢复。诊断只在本机统计耗时、尺寸、事件次数和脚本位置，不读取文字，不上传。</div>
         <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
             <button type="button" style={action} aria-pressed={light} disabled={!!stopTypingProbe} onClick={toggleLight}>{light ? "关闭轻量模式" : "开启轻量模式"}</button>
