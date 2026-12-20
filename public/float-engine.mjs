@@ -1,4 +1,4 @@
-import {enc,hash,random,bytes,b64,apply,scan,plan,save} from "./float-db.mjs";
+import {enc,hash,random,bytes,b64,apply,scan,plan,save} from "./float-db.mjs?v=31";
 const dec=new TextDecoder();
 export const parked="float.link.parked.v1";
 export function createPair(code) {
@@ -48,6 +48,15 @@ export async function inspect(pair,link) {
     if(pair.seq||!pair.first)throw new Error("尚无接续包，请先从原手机发出。");
     return {mode:"send",head,rev};
   }
+  // A saved delta does not move ownership. Only a peer claim advances our baseline.
+  const taken=[pair.staged,pair.saved].find(s=>s && s.seq===pair.seq+1 &&
+    ((head.id===s.id && head.from===pair.device && head.seq===s.seq) ||
+     (head.previous===s.id && head.to===pair.device && head.seq===s.seq+1)));
+  if(taken){
+    pair.index=taken.index;pair.seq=taken.seq;
+    delete pair.saved;delete pair.staged;delete pair.pending;delete pair.undo;
+    await save(pair);
+  }
   // Fence off a timed-out publish before resuming the previous owner.
   if(pair.pending && head.stage==="ready" && head.to===pair.device && head.seq===pair.seq){
     rev=await link.commit(head,rev);
@@ -72,6 +81,12 @@ export async function inspect(pair,link) {
   if(head.stage==="ready" && head.to===pair.device) {
     if(pair.seq!==head.seq)throw new Error("请在原来的设备上继续。");
     return {mode:"send",head,rev};
+  }
+  if(head.stage==="ready" && head.from===pair.device && head.snap && head.seq===pair.seq){
+    const snap=head.snap;
+    if(snap.previous!==head.id || snap.seq!==head.seq+1 || snap.from!==head.to ||
+        snap.to!==pair.device || snap.stage!=="offer")throw new Error("请在原机重新保存进度。");
+    return {mode:"receive",head:snap,rev,snapshot:true};
   }
   if(head.from===pair.device)return {mode:"wait",head,rev};
   if(!["offer","receiving"].includes(head.stage))throw new Error("当前接续状态不匹配。");
@@ -117,6 +132,10 @@ export async function handoff(pair,link,state,progress,auto=false) {
   }
   // The offer becomes visible only after all chunks are durable.
   await link.commit(head,state.rev);
+  if(!auto){
+    delete pair.saved;delete pair.staged;
+    await clean(link,state.head?.snap);
+  }
   pair.index=state.index;pair.seq=head.seq;delete pair.pending;
   await save(pair);
 }
@@ -127,7 +146,7 @@ export async function accept(pair,link,state,progress) {
   const rev=await link.commit(claimed,state.rev);
   progress("正在保存到本机…");
   await apply(state,claimed.id);
-  delete pair.undo;
+  delete pair.undo;delete pair.saved;delete pair.staged;
   pair.index=state.index;pair.seq=claimed.seq;
   await save(pair);
   await link.commit({...claimed,stage:"ready"},rev);
@@ -145,4 +164,65 @@ export async function recall(pair,link){
   delete pair.undo;delete pair.pending;await save(pair);
   localStorage.removeItem(parked);
   await Promise.allSettled(Array.from({length:head.parts},(_,i)=>link.release(head.id+"-"+i)));
+}
+
+// The encrypted head points to one complete cumulative delta since the last handoff.
+// Both replacing the saved version and taking it require the exact revision seen.
+async function clean(link,snap){
+  if(snap)await Promise.allSettled(Array.from({length:snap.parts},(_,i)=>link.release(snap.id+"-"+i)));
+}
+export async function clearSaved(pair,link){
+  const s=await inspect(pair,link);
+  if(s.mode!=="send")return false;
+  const {snap,...rest}=s.head;
+  // Fence a save whose acknowledgement was lost before switching to manual.
+  await link.commit(rest,s.rev);
+  delete pair.saved;delete pair.staged;await save(pair);
+  await clean(link,snap);
+  return true;
+}
+export async function checkpoint(pair,link,pending,active=()=>true){
+  const state=await inspect(pair,link);
+  if(state.mode!=="send")return {away:true};
+  const head=state.head,old=head?.snap;
+  if(!pair.seq || head?.stage!=="ready" || head.to!==pair.device || !head.from)
+    throw Error("请先完成首次手动接续。");
+  const guard=()=>{if(!active())throw Error("paused");};
+  const at=Date.now();
+  const batch=await scan(pair.index,guard,pending);
+  guard();
+  batch.changes.sort((a,b)=>a[0]===b[0]?(a[1]===b[1]?0:a[1]<b[1]?-1:1):a[0]<b[0]?-1:1);
+  const json=JSON.stringify(batch.changes);
+  const digest=await hash(json);
+  const omitted=batch.missing+batch.skipped;
+  const same=old?.digest===digest;
+  const data=same?null:await compress(enc.encode(json));
+  const step=1000000;
+  const snap={id:same?old.id:random(16),previous:head.id,from:pair.device,to:head.from,stage:"offer",
+    seq:pair.seq+1,parts:same?old.parts:Math.ceil(data.length/step),at,omitted,digest,count:batch.changes.length,saved:true};
+  guard();
+  let sent=0;
+  try{
+    if(data)for(;sent<snap.parts;sent++){
+      guard();
+      await link.write(snap.id+"-"+sent,data.subarray(sent*step,(sent+1)*step));
+    }
+    guard();
+    // Retain the last acknowledged index too if a previous commit response was lost.
+    if(old?.id && pair.staged?.id===old.id)pair.saved=pair.staged;
+    pair.staged={id:snap.id,index:batch.index,seq:snap.seq};
+    await save(pair);
+    guard();
+  }catch(err){
+    await clean(link,{id:snap.id,parts:sent});throw err;
+  }
+  try{await link.commit({...head,snap},state.rev);}
+  catch(err){
+    // Only a definite conditional-write rejection proves this data isn't referenced.
+    if(!same && err.message==="另一台刚更新了进度，请重新检查。")await clean(link,snap);
+    throw err;
+  }
+  pair.saved=pair.staged;delete pair.staged;await save(pair);
+  if(old && !same)await clean(link,old);
+  return {at,omitted,count:snap.count};
 }
