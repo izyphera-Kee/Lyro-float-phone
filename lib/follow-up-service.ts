@@ -1248,3 +1248,8 @@ export async function parseAndSaveResponse(
 
     return { hasVisible: true, newCount: currentCount + 1, stateValues };
 }
+
+// Read-only guard for desktop handoff. Never interrupt a pending reply.
+export function isFollowUpHandoffBusy() {
+  return [firingSet, timedWakeFiringSet, periodCareFiringSet, backgroundReplyFiringSet, backgroundGeneratingSessions, idleReconnectFiringSet].some(s => s.size > 0);
+}
