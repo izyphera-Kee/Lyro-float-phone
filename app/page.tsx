@@ -13,21 +13,22 @@ export default function HomePage() {
   const [attempt,retry] = useState(0);
   useEffect(()=>{
     let disposed=false,checking=false,worker:Worker|undefined;
-    let timer=0;
+    let timer=0, opened=false;
+    let localOnly=false;
     function check(){
-      if(disposed || checking || document.hidden)return;
+      if(disposed || checking || document.hidden || localOnly)return;
       if(location.pathname.startsWith("/float-link")){
         setStatus("接续页面暂时打不开，请联网后重新加载。");return;
       }
       try{
         if(localStorage.getItem("float.link.parked.v1")==="1"){
-          if(location.pathname==="/" && new URLSearchParams(location.search).get("review")==="local"){
-            setReview(true);return;
+          if(location.pathname==="/" && !opened){
+            localOnly=true;setReview(true);return;
           }
           link();return;
         }
-        if(localStorage.getItem("float.link.save.v3")!=="1" && localStorage.getItem("float.link.guard.v3")!=="1"){ setReady(true);return; }
-      }catch{setReady(true);return;}
+        if(localStorage.getItem("float.link.save.v3")!=="1" && localStorage.getItem("float.link.guard.v3")!=="1"){ opened=true;setReady(true);return; }
+      }catch{opened=true;setReady(true);return;}
       checking=true;setStatus("正在核对哪台手机可以继续聊…");
       function finish(result:{away?:boolean;retry?:boolean;failed?:boolean}){
         clearTimeout(timer);worker?.terminate();checking=false;
@@ -36,12 +37,14 @@ export default function HomePage() {
         if(result.failed){setStatus("未能核实进度。请联网重试，或打开接续页查看。");return;}
         if(result.away){
           localStorage.setItem("float.link.parked.v1","1");
-          link();return;
+          if(opened)location.replace("/?review=local");
+          else {localOnly=true;setReview(true);}
+          return;
         }
-        setReady(true);setStatus("");
+        opened=true;setReady(true);setStatus("");
       }
       try{
-        worker=new Worker("/float-idle.mjs?v=31",{type:"module"});
+        worker=new Worker("/float-idle.mjs?v=41",{type:"module"});
         worker.onmessage=e=>finish(e.data);
         worker.onerror=()=>finish({failed:true});
         timer=window.setTimeout(()=>finish({failed:true}),12000);
