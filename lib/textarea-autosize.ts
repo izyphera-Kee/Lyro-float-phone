@@ -29,16 +29,29 @@ function observeComposition(el: HTMLTextAreaElement, maxHeight: number) {
 }
 
 export function scheduleTextareaResize(el: HTMLTextAreaElement, maxHeight: number) {
-    // On compatible Android browsers, let the editor grow within the existing
-    // stylesheet min/max heights without a JS layout read on every edit.
+    // Once a draft is several screens wide, its visible height is capped by
+    // the composer CSS. Stop recalculating the intrinsic size of the whole
+    // paragraph while the keyboard is editing a word. Restore on delete/send.
     if (typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent)
-        && typeof CSS !== "undefined" && CSS.supports("field-sizing", "content")
         && el.matches(".chat-input-textarea, .story-composer textarea")) {
-        if (el.style.getPropertyValue("field-sizing") !== "content") {
-            el.style.setProperty("field-sizing", "content");
+        if (el.spellcheck) el.spellcheck = false;
+        const sizing = el.style.getPropertyValue("field-sizing");
+        const long = el.textLength >= (sizing === "fixed" ? 120 : 180);
+        if (long) {
+            const frame = pending.get(el);
+            if (frame !== undefined) cancelAnimationFrame(frame);
+            pending.delete(el);
+            measured.delete(el);
+            if (sizing !== "fixed") el.style.setProperty("field-sizing", "fixed");
+            const height = maxHeight + "px";
+            if (el.style.height !== height) el.style.height = height;
+            return;
         }
-        if (el.style.height && el.style.height !== "auto") el.style.height = "auto";
-        return;
+        if (typeof CSS !== "undefined" && CSS.supports("field-sizing", "content")) {
+            if (sizing !== "content") el.style.setProperty("field-sizing", "content");
+            if (el.style.height && el.style.height !== "auto") el.style.height = "auto";
+            return;
+        }
     }
     const state = observeComposition(el, maxHeight);
     const previousFrame = pending.get(el);
