@@ -22,6 +22,10 @@ details{margin:10px 0}#warn{color:#91451b}#back{background:transparent;border:0}
 #auto[aria-checked=true]:after{border-color:#346970;border-width:4px 4px 4px 23px}
 #auto[aria-checked=true]{background:#e2f2ed}
 #hint{white-space:pre-line}#warn{white-space:pre-line}
+#view{margin:0 0 18px;color:#285b61;background:#e3f1ef;border:none}
+#receipt{white-space:pre-line;background:#f2f6f3;padding:12px 14px;border-radius:14px;font-size:15px;font-weight:600}
+#receipt[data-kind=ok]{background:#e1f3e7;color:#245d45}#receipt[data-kind=warn]{background:#fff0dc;color:#844c1f}
+#saveHelp{margin-top:8px}
 </style>
 <main>
 <header><small>FLOAT　/　双机接续　·　测试版</small>
@@ -37,7 +41,7 @@ details{margin:10px 0}#warn{color:#91451b}#back{background:transparent;border:0}
 <small>配对码只在两台自己的手机间传递。请勿发送给他人或截图。这里无需填写任何 API 或 Supabase 密钥。</small>
 </section>
 <section id="paired" hidden>
-<h2 id="label">本机已设置</h2>
+<button id="view" hidden>‹ 返回只读桌面</button><h2 id="label">本机已设置</h2>
 <details id="config"><summary>首次设置 · 公开指纹与配对</summary>
 <small>只将下面的公开指纹登记到 Netlify 环境变量 FLOAT_LINK_SHA256，重新部署后可用。请勿填入配对码。</small>
 <code id="finger"></code><button id="copy">复制公开指纹</button>
@@ -52,12 +56,15 @@ details{margin:10px 0}#warn{color:#91451b}#back{background:transparent;border:0}
 <p>开启后，重新打开或切回 Float 需要联网核对进度。另一台须点「在这台继续」才接管。随时可以改回手动。</p>
 <button id="enable" class="primary">同意并在本机开启</button></details>
 </div>
+<div id="receipt" hidden role="status"></div>
+<button id="saveNow" class="primary" hidden>立即保存进度</button>
+<small id="saveHelp" hidden>只保存，仍在这台聊。请留在本页直到显示保存时间。</small>
 <button class="primary" id="check">检查进度</button>
 <output id="status" aria-live="polite"></output>
 <small id="warn"></small>
 <label id="safety" hidden style="margin-top:12px"><input id="closed" type="checkbox" style="display:inline;width:18px;min-height:0;height:18px;vertical-align:middle"> 已退出另一台 Float，确认使用上述时间的进度</label>
 <button id="take" class="primary" hidden>在这台继续</button>
-<button id="view" hidden>仅查看本机记录</button>
+
 <button id="recall" hidden>取回未接收的进度，继续用本机</button>
 <button id="go" class="primary" hidden>确认</button>
 </section>
@@ -73,4 +80,4 @@ details{margin:10px 0}#warn{color:#91451b}#back{background:transparent;border:0}
 <small>仅在网络故障或需要抢救本机记录时使用。请先退出另一台手机上的 Float，单独继续可能导致进度不同或后台重复调用。</small>
 <button id="local">我知道了，单独使用本机</button></details></section>
 </main>
-<script type="module" src="/float-ui.mjs?v=31"></script></html>
+<script type="module" src="/float-ui.mjs?v=41"></script></html>

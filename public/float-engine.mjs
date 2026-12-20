@@ -1,4 +1,4 @@
-import {enc,hash,random,bytes,b64,apply,scan,plan,save} from "./float-db.mjs?v=31";
+import {enc,hash,random,bytes,b64,apply,scan,plan,save} from "./float-db.mjs?v=41";
 const dec=new TextDecoder();
 export const parked="float.link.parked.v1";
 export function createPair(code) {
@@ -199,7 +199,7 @@ export async function checkpoint(pair,link,pending,active=()=>true){
   const data=same?null:await compress(enc.encode(json));
   const step=1000000;
   const snap={id:same?old.id:random(16),previous:head.id,from:pair.device,to:head.from,stage:"offer",
-    seq:pair.seq+1,parts:same?old.parts:Math.ceil(data.length/step),at,omitted,digest,count:batch.changes.length,saved:true};
+    seq:pair.seq+1,parts:same?old.parts:Math.ceil(data.length/step),at,omitted,reasons:batch.reasons,digest,count:batch.changes.length,saved:true};
   guard();
   let sent=0;
   try{
@@ -224,5 +224,5 @@ export async function checkpoint(pair,link,pending,active=()=>true){
   }
   pair.saved=pair.staged;delete pair.staged;await save(pair);
   if(old && !same)await clean(link,old);
-  return {at,omitted,count:snap.count};
+  return {at,omitted,reasons:batch.reasons,count:snap.count};
 }

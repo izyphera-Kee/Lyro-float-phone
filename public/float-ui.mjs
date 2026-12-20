@@ -1,18 +1,42 @@
-import {createPair,channel,prepare,handoff,accept,parked,inspect,recall,clearSaved} from "./float-engine.mjs?v=31";
-import {readState,save} from "./float-db.mjs?v=31";
+import {createPair,channel,checkpoint,prepare,handoff,accept,parked,inspect,recall,clearSaved} from "./float-engine.mjs?v=41";
+import {readState,save} from "./float-db.mjs?v=41";
 
 const el=id=>document.getElementById(id);
 let pair,link,preview,busy=false;
 const pref="float.link.save.v3";
 const enabled=()=>localStorage.getItem(pref)==="1";
 const waiting=()=>localStorage.getItem(parked)==="1";
+function skippedInfo(total,reasons){
+  if(!total)return "";
+  const lines=[];
+  for(const [k,name] of Object.entries({absent:"本机未找到的媒体",large:"单项过大",limit:"超出本次大小限制",filtered:"格式或隐私过滤"})){
+    if(Number.isSafeInteger(reasons?.[k]) && reasons[k]>0)lines.push(name+" "+reasons[k]+" 项");
+  }
+  return "有跳过项 · 共 "+total+" 项"+(lines.length?"\n"+lines.join("，"):"")+"。本次保存不会删除原机内容。";
+}
 function mode(){
   el("auto").textContent="自动保存进度 · "+(enabled()?"开":"关");
   el("auto").setAttribute("aria-checked",String(enabled()));
   const at=Number(localStorage.getItem("float.link.at.v3"));
-  el("hint").textContent=enabled()?"只保存，不自动交给另一台。换手机前先退出原机 Float。"+
-    (waiting()?"":(at?"\n本机上次保存 "+stamp(at)+(Number(localStorage.getItem("float.link.omit.v3"))?" · 有跳过项":""):"\n回到 Float 后空闲时首次保存。")+
-    (localStorage.getItem("float.link.error.v3")?"\n最近一次保存未确认。请手动交接。":"")):"本机使用手动接续。两台手机可分别设置。";
+  const standby=waiting(), active=enabled() && !standby && !!pair?.seq;
+  el("hint").textContent=standby ? "这台在等接续。开关会在接管后生效。查看本机记录不会换手机。" :
+    enabled()?"回到 Float 后，空闲时会自动保存。下面也可以单独保存一次。":"本机使用手动接续。两台手机可分别设置。";
+  el("check").textContent=active?"手动交接 · 检查进度":"检查进度";
+  el("check").classList.toggle("primary",!active);
+  el("saveNow").hidden=el("saveHelp").hidden=el("receipt").hidden=!active;
+  if(!active)return;
+  const msg=localStorage.getItem("float.link.note.v4");
+  const failed=localStorage.getItem("float.link.error.v3");
+  const receipt=el("receipt");
+  let reasons;
+  try{reasons=JSON.parse(localStorage.getItem("float.link.counts.v4")||"null");}catch{}
+  const skipped=skippedInfo(Number(localStorage.getItem("float.link.omit.v3")),reasons);
+  receipt.dataset.kind=failed?"warn":at?"ok":"pending";
+  receipt.textContent=(at?"上次保存成功 · "+stamp(at)+(skipped?"\n"+skipped:""):"本机还没有确认过保存成功。")+
+    (msg?"\n"+msg:failed?"\n最近一次保存未确认，请点「立即保存进度」。":"");
+}
+function clearReceipt(){
+  for(const key of ["at.v3","omit.v3","note.v4","error.v3","counts.v4"])localStorage.removeItem("float.link."+key);
 }
 const stamp=t=>new Date(t).toLocaleString("zh-CN",{hour12:false});
 const progress=text=>{el("status").textContent=text;};
@@ -52,7 +76,7 @@ async function show(){
   link=await channel(pair.secret);
   el("finger").textContent=link.fingerprint;
   el("config").open=pair.first&&!pair.seq;
-  el("label").textContent=(pair.first?"原手机":"另一台手机")+" · 已保存本机配对信息";
+  el("label").textContent="已配对 · "+(pair.first?"最初配对的手机":"第二台手机");
   el("secret").hidden=!pair.first;
 }
 function act(id,fn){el(id).onclick=()=>run(fn);}
@@ -89,7 +113,7 @@ el("auto").onclick=()=>{
         if(!await clearSaved(pair,link))localStorage.setItem(parked,"1");
       }
       localStorage.removeItem("float.link.guard.v3");
-      localStorage.removeItem("float.link.at.v3");
+      clearReceipt();
       progress("本机已改回手动接续。");
     });
     return;
@@ -129,7 +153,7 @@ async function transfer(){
   }else{
     await accept(pair,link,plan,progress);
     progress("已接收。点返回 Float 继续。");
-    localStorage.removeItem("float.link.at.v3");
+    clearReceipt();
   }
 }
 let offer;
@@ -151,13 +175,13 @@ async function check(action="manual"){
     offer=s;
     progress("另一台已保存 · "+stamp(s.head.at)+"\n自上次交接以来有 "+s.head.count+" 条变动。");
     el("warn").textContent="仅包含这次保存时读到的记录。更新的消息可能还在原机。时间偏早时，请先在原机手动交接。"+
-      (s.head.omitted?"\n已跳过 "+s.head.omitted+" 项缺失、过大或被过滤的内容。":"");
+      (s.head.omitted?"\n"+skippedInfo(s.head.omitted,s.head.reasons):"");
     el("safety").hidden=false;el("take").hidden=false;return;
   }
   if(s.mode==="wait"){
     localStorage.setItem(parked,"1");
     el("recall").hidden=!(s.head.stage==="offer" && pair.undo?.id===s.head.id);
-    progress(s.head.stage==="offer"?"已发出，等待另一台接收。":"现在由另一台继续聊。本机可以只看旧记录。");return;
+    progress(s.head.stage==="offer"?"已发出，等待另一台接收。":"当前由另一台聊天。还没查到它保存的新进度。请在那台点「立即保存进度」，然后在这里重新检查。");return;
   }
   if(s.mode==="send"){
     localStorage.removeItem(parked);
@@ -180,6 +204,42 @@ async function check(action="manual"){
   el("go").hidden=false;
   if(action==="take" && !preview.conflicts.length && !document.hidden)await transfer();
 }
+act("saveNow",async()=>{
+  if(!enabled()||waiting()||!pair?.seq)return;
+  resetTake();preview=null;el("go").hidden=true;el("warn").textContent="";
+  progress("正在核对本机记录并加密保存，请保持本页打开…");
+  const own=async lock=>{
+    if(!lock)throw Error("另一项保存还在进行，请稍后再试。");
+    pair=await readState();
+    if(!pair?.seq || waiting() || !enabled())throw Error("使用状态已改变，请重新打开接续页。");
+    link=await channel(pair.secret);
+    const result=await checkpoint(pair,link,k=>localStorage.getItem(k)!==null,()=>!document.hidden);
+    if(result.away){
+      localStorage.setItem(parked,"1");progress("当前进度在另一台，请检查进度。");return;
+    }
+    const {head}=await link.head();
+    if(head?.stage!=="ready" || head.to!==pair.device || head.snap?.id!==pair.saved?.id ||
+       head.snap?.at!==result.at)throw Error("保存结果发生变化，请重新检查。");
+    localStorage.setItem("float.link.at.v3",String(result.at));
+    localStorage.setItem("float.link.omit.v3",String(result.omitted||0));
+    localStorage.setItem("float.link.counts.v4",JSON.stringify(result.reasons||{}));
+    localStorage.removeItem("float.link.error.v3");
+    localStorage.removeItem("float.link.note.v4");
+    progress("已保存并核对成功 · "+stamp(result.at)+"。可以返回 Float 继续聊。");
+    
+  };
+  try{
+    await navigator.locks.request("ai-phone-cloud-backup-v1",{ifAvailable:true},lock=>{
+      if(!lock)throw Error("云备份正在运行，稍后再试。");
+      return navigator.locks.request("float-save-v3",{ifAvailable:true},own);
+    });
+  }catch(e){
+    localStorage.setItem("float.link.error.v3","1");
+    localStorage.setItem("float.link.note.v4","这次保存未确认，原记录还在。");
+    if(e.message==="paused")throw Error("切到后台时中断，请保持本页打开再试。");
+    throw e;
+  }
+});
 act("check",()=>check());
 act("go",()=>transfer());
 act("take",async()=>{
@@ -202,7 +262,7 @@ run(async()=>{
   localStorage.removeItem("float.link.auto.v2");sessionStorage.removeItem("float.link.leave.v2");
   if(!pair)return;
   if(waiting()){
-    progress("另一台持有进度。想翻旧记录可以点「仅查看本机记录」。");
+    progress("另一台持有进度。点「返回只读桌面」可查看本机记录。");
     if(pair.seq && !document.hidden)await check("peek");
   }else if(localStorage.getItem("float.link.guard.v3")){
     if(await clearSaved(pair,link))progress("已撤回自动保存的进度。");

@@ -1,5 +1,5 @@
-import {readState} from "./float-db.mjs?v=31";
-import {channel,checkpoint} from "./float-engine.mjs?v=31";
+import {readState} from "./float-db.mjs?v=41";
+import {channel,checkpoint} from "./float-engine.mjs?v=41";
 
 // All IndexedDB reads, hashing, compression and encryption run off the input thread.
 let cancelled=false;
@@ -23,5 +23,14 @@ self.onmessage=async({data})=>{
       "float-save-v3",{ifAvailable:true},lock=>lock ? run() : {retry:true}
     );
     self.postMessage(result);
-  }catch{self.postMessage(cancelled?{retry:true}:{failed:true});}
+   }catch(e){
+    // Only return a fixed reason, never record content, access tokens or request details.
+    const reason=e?.name==="QuotaExceededError"?"本机空间不足。":
+      e?.name==="TimeoutError"||e?.name==="TypeError"?"连接或保存中断，请检查网络。":
+      e?.message?.includes("未写入")?"本机还有记录没有写完。":
+      e?.message?.includes("超过手机")?"变化太多，请保留原机并使用常规备份。":
+      e?.message?.includes("无法读取")||e?.message?.includes("未能读取")?"本机有模块尚未初始化。":
+      "自动保存未确认，请点「立即保存进度」核对。";
+    self.postMessage(cancelled?{retry:true}:{failed:true,reason});
+  }
 };
