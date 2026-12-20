@@ -2842,7 +2842,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
           </button>
         </div>
       ) : <StoryComposer
-        key={activeSessionId} sessionId={activeSessionId}
+        key={"story-composer:" + activeSessionId} sessionId={activeSessionId}
         isGenerating={isGenerating}
         appendRequest={composerAppendRequest}
         onAppendConsumed={id => setComposerAppendRequest(current => current?.id === id ? null : current)}
@@ -3108,7 +3108,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
         </div>
       ) : null}
 
-      {cssModalOpen && <StoryAppearanceEditor key={currentSession.id} sessionId={currentSession.id}
+      {cssModalOpen && <StoryAppearanceEditor key={"story-appearance:" + currentSession.id} sessionId={currentSession.id}
         initialPrefs={uiPrefs} initialCSS={currentSession.customCSS || ""}
         customFont={customFontSource ? '"StoryCustomFont", "Noto Serif SC", "Songti SC", serif' : undefined}
         userName={userIdentity?.name?.trim() || "我"} characterName={storyDisplayName}
