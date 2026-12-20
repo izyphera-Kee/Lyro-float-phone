@@ -1,4 +1,4 @@
-import {enc,hash,random,bytes,b64,apply,scan,plan,save} from "./float-db.mjs?v=42";
+import {enc,hash,random,bytes,b64,apply,scan,plan,save,keyOf} from "./float-db.mjs?v=43";
 const dec=new TextDecoder();
 export const parked="float.link.parked.v1";
 export function createPair(code) {
@@ -38,8 +38,35 @@ export async function channel(secret,send=fetch) {
     commit:(h,rev)=>write("head",enc.encode(JSON.stringify(h)),rev),
     release:part=>request({op:"release",part})};
 }
-async function compress(input,unpack=false){
-  const stream=new Blob([input]).stream().pipeThrough(unpack?new DecompressionStream("gzip"):new CompressionStream("gzip"));
+// Stream the existing JSON array format through gzip. Chunk the inner string
+// before escaping it so large inline plugin media never needs one giant UTF-8 copy.
+async function pack(changes,guard=()=>{}){
+  function* chunks(){
+    yield "[";
+    let buffer="";
+    for(const [group,id,prior,value] of changes){
+      buffer+=JSON.stringify([group,id,prior]).slice(0,-1)+',"';
+      for(let i=0;i<value.length;){
+        let end=Math.min(value.length,i+65536);
+        const last=value.charCodeAt(end-1);
+        if(end<value.length && last>=0xd800 && last<=0xdbff)end--;
+        buffer+=JSON.stringify(value.slice(i,end)).slice(1,-1);
+        i=end;
+        if(buffer.length>=65536){yield buffer;buffer="";}
+      }
+      buffer+='"],';
+    }
+    yield (changes.length?buffer.slice(0,-1):buffer)+"]";
+  }
+  const pieces=chunks();
+  const stream=new ReadableStream({
+    pull(controller){
+      guard();
+      const {done,value}=pieces.next();
+      if(done)controller.close();
+      else controller.enqueue(enc.encode(value));
+    }
+  }).pipeThrough(new CompressionStream("gzip"));
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 export async function inspect(pair,link) {
@@ -103,14 +130,16 @@ export async function prepare(pair,link,progress,checked) {
     if(!data)throw new Error("分片尚未到达，请稍后重试。");
     buffers.push(data);
   }
-  const changes=JSON.parse(dec.decode(await compress(await new Blob(buffers).arrayBuffer(),true)));
+  const source=new Blob(buffers).stream().pipeThrough(new DecompressionStream("gzip"));
+  buffers.length=0;
+  const changes=await new Response(source).json();
   progress("核对两台手机的差异…");
   return {...state,...await plan(changes,pair.index)};
 }
 export async function handoff(pair,link,state,progress,auto=false) {
   if(state.mode!=="send")throw new Error("请先检查接续状态。");
   if(auto && (!pair.seq || state.head?.stage!=="ready" || state.head.to!==pair.device))throw new Error("请先完成一次手动接续。");
-  const content=await compress(enc.encode(JSON.stringify(state.changes)));
+  const content=await pack(state.changes);
   const step=1000000, parts=Math.ceil(content.length/step);
   const head={id:random(16),previous:state.head?.id,from:pair.device,to:state.head?.from||null,stage:"offer",seq:pair.seq+1,parts,at:Date.now()};
   localStorage.setItem(parked,"1");
@@ -193,11 +222,14 @@ export async function checkpoint(pair,link,pending,active=()=>true){
   const batch=await scan(pair.index,guard,pending);
   guard();
   batch.changes.sort((a,b)=>a[0]===b[0]?(a[1]===b[1]?0:a[1]<b[1]?-1:1):a[0]<b[0]?-1:1);
-  const json=JSON.stringify(batch.changes);
-  const digest=await hash(json);
+  // Each entry already has a digest of the exact serialized record. Include
+  // its prior version and identity so reusing a snapshot remains conditional.
+  const digest=await hash(JSON.stringify(["records-v1",batch.changes.map(([g,id,prior])=>
+    [g,id,prior,batch.index[keyOf(g,id)]])]));
+  guard();
   const omitted=batch.missing+batch.skipped;
   const same=old?.digest===digest;
-  const data=same?null:await compress(enc.encode(json));
+  const data=same?null:await pack(batch.changes,guard);
   const step=1000000;
   const snap={id:same?old.id:random(16),previous:head.id,from:pair.device,to:head.from,stage:"offer",
     seq:pair.seq+1,parts:same?old.parts:Math.ceil(data.length/step),at,omitted,reasons:batch.reasons,digest,count:batch.changes.length,saved:true};

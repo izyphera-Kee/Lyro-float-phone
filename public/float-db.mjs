@@ -18,7 +18,11 @@ export function b64(bytes) {
   for(let i=0;i<bytes.length;i+=16384) s += String.fromCharCode(...bytes.subarray(i,i+16384));
   return btoa(s);
 }
-export const bytes = s => Uint8Array.from(atob(s),v=>v.charCodeAt(0));
+export function bytes(s) {
+  const raw=atob(s), out=new Uint8Array(raw.length);
+  for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);
+  return out;
+}
 function open(name) {
   return new Promise((resolve,reject)=>{
     const q=indexedDB.open(name);
@@ -59,6 +63,38 @@ function rowIssue(group,id,obj) {
   if(!kvAllowed(id)||obj.key!==id||typeof obj.value!=="string")return "format";
   return sensitive.test(obj.value) ? "privacy" : null;
 }
+// Only project simple, identified progress rows. Never guess how to edit arbitrary
+// plugin JSON, nested credentials, legacy whole-app bundles or timeline entries.
+const collection=/^ai_phone_custom_app_data_v1:[a-z0-9._-]+\/[a-z0-9._-]+$/i;
+const pluginSensitive=/"(?:refresh[_-]?token|client[_-]?secret|private[_-]?key|credentials?)"\s*:/i;
+const privateField=/^(?:api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|service[_-]?role|password|secret|authorization|cookie)$/i;
+const progressField=/^(?:level|progress|score|count|coins|points|page|position|chapter|index|volume|updatedAt|createdAt|timestamp|completed|unlocked|enabled|favorite|read|played|likes|pinned)$/;
+function progressOnly(row){
+  if(!collection.test(row.key)||row.value.length>1000000)return;
+  let data;
+  try{data=JSON.parse(row.value);}catch{return;}
+  if(!Array.isArray(data)||!data.length||JSON.stringify(data)!==row.value)return;
+  const ids=new Set(), clean=[], secrets=new Map();
+  for(const item of data){
+    if(!item||typeof item!=="object"||Array.isArray(item))return;
+    const {id}=item;
+    if(!(Number.isSafeInteger(id)||(typeof id==="string" && /^[a-z0-9_-]{1,64}$/i.test(id)))||ids.has(String(id)))return;
+    ids.add(String(id));
+    const safe={id}, local={};
+    for(const [name,v] of Object.entries(item)){
+      if(name==="id")continue;
+      if(privateField.test(name))local[name]=v;
+      else if(progressField.test(name)&&(typeof v==="boolean"||Number.isFinite(v)))safe[name]=v;
+      else return;
+    }
+    if(Object.keys(safe).length<2)return;
+    clean.push(safe);
+    if(Object.keys(local).length)secrets.set(id,local);
+  }
+  if(!secrets.size)return;
+  return {row:{key:row.key,value:JSON.stringify(clean)},secrets};
+}
+
 // Only fixed bucket names and counts leave the scan. Never copy an ID, MIME string or value.
 function category(group,id,row) {
   if(group==="extras"){
@@ -82,7 +118,8 @@ function cleanJson(obj) {
 export const keyOf = (group,id)=>JSON.stringify([group,id]);
 export async function scan(base,progress=()=>{},pending=k=>localStorage.getItem(k)!==null) {
   const changes=[], index={...base}, seen=new Set(), refs=new Map();
-  let skipped=0, size=0;
+  let skipped=0, size=0, missing=0;
+  const big=[];
   const reasons={absent:0,large:0,limit:0,filtered:0};
   const first=Object.keys(base).length===0;
   function skip(reason,group,id,row) {
@@ -99,22 +136,43 @@ export async function scan(base,progress=()=>{},pending=k=>localStorage.getItem(
     }
   }
   async function collect(group,id,row) {
-    const issue=rowIssue(group,id,row);
-    if(issue)return skip(issue,group,id,row);
-    if(group==="extras"&&row.value.length>12000000)return skip("large",group,id,row);
+    let issue=rowIssue(group,id,row);
+    if(!issue && group==="extras" && collection.test(id) &&
+      pluginSensitive.test(row.value))issue="privacy";
+    const partial=issue==="privacy";
+    if(partial){
+      const safe=progressOnly(row);
+      if(!safe)return skip(issue,group,id,row);
+      row=safe.row;
+    }else if(issue)return skip(issue,group,id,row);
+    const large=group==="extras"&&row.value.length>12000000;
+    if(large){
+      // Admit only bounded, inline collections. No extra media dependencies or
+      // encoded subdocuments under the expanded size limit.
+      if(!collection.test(id)||row.value.length>24000000||!row.value.startsWith("[")||
+        !row.value.endsWith("]")||row.value.includes("media-store://"))return skip("large",group,id,row);
+      if(/\\(?:["\\]|u[0-9a-f]{4})/i.test(row.value)||/"(?:[^"]{0,40}(?:token|password|secret|api[_-]?key|authorization|cookie|credential))"\s*:/i.test(row.value))
+        return skip("privacy",group,id,row);
+    }
     const key=keyOf(group,id);
     seen.add(key);
     const value=cleanJson(row);
+    if(large && value.length>24500000)return skip("limit",group,id,row);
     for(const match of value.matchAll(/media-store:\/\/([A-Za-z0-9_-]+)/g)){
       const source=group==="chat"||group==="chats"?1:group==="story"||group==="stories"?2:0;
       refs.set(match[1],(refs.get(match[1])||0)|source);
     }
     const digest=await hash(value);
-    if(base[key]===digest)return;
+    if(base[key]===digest){
+      if(partial)reasons.pluginPartial=(reasons.pluginPartial||0)+1;
+      return;
+    }
     size+=value.length;
     if(group==="extras"&&size>49000000){size-=value.length;return skip("limit",group,id,row);}
     if(size>64000000)throw new Error("本次变化超过手机接续页的处理范围，已暂停。请保留原机。");
     changes.push([group,id,base[key]??null,value]);
+    if(partial)reasons.pluginPartial=(reasons.pluginPartial||0)+1;
+    if(large)reasons.pluginLarge=(reasons.pluginLarge||0)+1;
     index[key]=digest;
   }
   for(const group of Object.keys(tables)){
@@ -123,18 +181,23 @@ export async function scan(base,progress=()=>{},pending=k=>localStorage.getItem(
     if(group==="extras"){
       for(const id of (await read(group,"getAllKeys")).filter(kvAllowed)) {
         if(pending(id))throw new Error("有未写入的本机内容，请回到 Float 重开后再试。");
-        await collect(group,id,await read(group,"get",id));
+        progress("正在核对本机记录 · "+seen.size);
+        const row=await read(group,"get",id);
+        if(collection.test(id) && row?.value?.length>12000000)big.push([id,!big.length&&row.value.length<=24000000?row:null]);
+        else await collect(group,id,row);
       }
     }else{
       const rows=await read(group,"getAll");
-      for(let i=0;i<rows.length;i+=64)
+      for(let i=0;i<rows.length;i+=64){
+        if(i && i%512===0)progress("正在核对本机记录 · "+seen.size);
         await Promise.all(rows.slice(i,i+64).map(row=>collect(group,row.id,row)));
+      }
       if(group==="chat"&&!rows.length)throw new Error("没有读到聊天，先检查是否打开了原来的 Float。");
     }
   }
   // Old media was already migrated independently. Only include recently created media at bootstrap.
   const available=new Set(await read("media","getAllKeys"));
-  let old=0, missing=0;
+  let old=0;
   for(const id of [...refs.keys()].sort().reverse()){
     const key=keyOf("media",id);
     if(!available.has(id)){skip("absent","media",id);continue;}
@@ -147,6 +210,14 @@ export async function scan(base,progress=()=>{},pending=k=>localStorage.getItem(
     if (size + row.blob.size*1.36 > 54000000){skip("limit","media",id,row);continue;}
     progress("整理新增媒体 · "+changes.length);
     await collect("media",id,{...row,blob:b64(new Uint8Array(await row.blob.arrayBuffer()))});
+  }
+  // Existing messages, settings and media always have first use of the budget.
+  for(const [id,cached] of big){
+    progress("正在整理较大的插件数据…");
+    if(pending(id))throw new Error("有未写入的本机内容，请稍后再试。");
+    const row=cached||await read("extras","get",id);
+    if(!(row?.value?.length>12000000))throw new Error("插件记录已改变，请稍后再试。");
+    await collect("extras",id,row);
   }
   const deletions=Object.keys(base).filter(k=>!seen.has(k)&&JSON.parse(k)[0]!=="media").length;
   return {changes,index,skipped,old,missing,deletions,reasons};
@@ -186,13 +257,36 @@ export async function plan(changes,base) {
       }
     }else{
       const before=here===undefined?undefined:cleanJson(here);
-      const current=before===undefined?null:await hash(before);
+      const protectedRow=group==="extras" && here && typeof here.value==="string" && collection.test(id) &&
+        (sensitive.test(here.value)||pluginSensitive.test(here.value));
+      const local=protectedRow?progressOnly(here):null;
+      if(protectedRow && !local){
+        conflicts.push(key);continue;
+      }
+      const current=local?await hash(cleanJson(local.row)):before===undefined?null:await hash(before);
       if(current!==digest) {
         if(current!==prior|| (current===null && base[key]) ||
             (group==="extras"&&localStorage.getItem(id)!==null)){
           conflicts.push(key);continue;
         }
-        writes.push({group,id,row,before});
+        if(local){
+          // Merge only into the same set of stable IDs. Missing IDs, changed
+          // schemas or edits on both phones keep the recipient's whole row.
+          let merged;
+          try{
+            const items=JSON.parse(row.value), priorItems=JSON.parse(local.row.value);
+            if(Array.isArray(items) && items.length===priorItems.length &&
+              priorItems.every((item,i)=>item.id===items[i].id)){
+              const value=JSON.stringify(items.map(item=>({...item,...local.secrets.get(item.id)})));
+              const candidate={key:id,value};
+              const checked=progressOnly(candidate);
+              if(checked && checked.secrets.size===local.secrets.size &&
+                 cleanJson(checked.row)===json)merged=candidate;
+            }
+          }catch{ /* unknown format: conflict */ }
+          if(!merged){conflicts.push(key);continue;}
+          writes.push({group,id,row:merged,before});
+        }else writes.push({group,id,row,before});
       }
     }
     index[key]=digest;
