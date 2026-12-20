@@ -69,18 +69,16 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       if(disposed || active.current.app || active.current.blocked || document.hidden)return;
       if(!enabled()){setBadge(null);return;}
       const at=Number(localStorage.getItem("float.link.at.v3"));
-      const skipped=Number(localStorage.getItem("float.link.omit.v3"));
       const failed=localStorage.getItem("float.link.error.v3")==="1";
       const interrupted=!!localStorage.getItem("float.link.note.v4");
-      const lastSkip=skipped>0 ? " · 上次跳过 "+skipped+" 项" : "";
+      // Skipped items describe the transfer, not chat availability. Keep them on the handoff page.
       let next:Badge;
-      if(!navigator.onLine)next={text:"等联网后保存",color:"#915500"};
-      else if(saving)next={text:"正在保存",color:"#175ea1"};
-      else if(failed)next={text:"保存未确认 · 点此重试",color:"#ae3434",retry:true};
+      if(!navigator.onLine)next={text:"已离线 · 等联网后保存",color:"#915500"};
+      else if(saving)next={text:"本机可聊 · 正在保存",color:"#175ea1"};
+      else if(failed)next={text:"本机可聊 · 保存未确认 · 点此重试",color:"#ae3434",retry:true};
       else if(!at || !Number.isFinite(at) || pendingView || interrupted)
-        next={text:"等待自动保存",color:"#915500"};
-      else next={text:"已保存 "+receiptTime(at),color:skipped?"#915500":"#16654c"};
-      next.text="当前主机 · "+next.text+(skipped>0 && next.text.startsWith("已保存")?" · 跳过 "+skipped+" 项":lastSkip);
+        next={text:"本机可聊 · 等待自动保存",color:"#376269"};
+      else next={text:"本机可聊 · 上次保存 "+receiptTime(at),color:"#16654c"};
       setBadge(old=>old?.text===next.text?old:next);
     }
     function schedule(ms=12000){
