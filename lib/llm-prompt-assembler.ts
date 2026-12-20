@@ -640,11 +640,12 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
     // --- World Book keyword activation ---
     const recentHistoryStr = input.worldBookActivationContext
         ?? history.slice(-10).map(m => m.content).join("\n");
+    const matchesBook = worldBookMatcher(recentHistoryStr);
     const activatedWBEntries: WorldBookEntry[] = [];
     worldBooks.forEach(wb => {
         (wb.entries || []).forEach(entry => {
             if (entry.disable) return;
-            if (input.activateAllWorldBooks || isWorldBookEntryActivated(entry, recentHistoryStr)) {
+            if (input.activateAllWorldBooks || matchesBook(entry)) {
                 activatedWBEntries.push(entry);
             }
         });
@@ -1337,7 +1338,19 @@ function resolveWorldBookDepth(entry: WorldBookEntry): number {
     return 995;
 }
 
+// Share a lazy lowercase copy within one prompt only. Run regexes on the
+// original text and make the probability decision separately for each entry.
+function worldBookMatcher(contextText: string) {
+    let folded: string | undefined;
+    const lower = () => folded ??= contextText.toLowerCase();
+    return (entry: WorldBookEntry) => matchWorldBookEntry(entry, contextText, lower);
+}
+
 export function isWorldBookEntryActivated(entry: WorldBookEntry, contextText: string): boolean {
+    return matchWorldBookEntry(entry, contextText, () => contextText.toLowerCase());
+}
+
+function matchWorldBookEntry(entry: WorldBookEntry, contextText: string, lower: () => string): boolean {
     if (entry.constant) return true;
 
     // Key string is usually comma separated
@@ -1355,7 +1368,7 @@ export function isWorldBookEntryActivated(entry: WorldBookEntry, contextText: st
             }
         });
     } else {
-        const lowerCtx = contextText.toLowerCase();
+        const lowerCtx = lower();
         keyMatch = keys.some(k => lowerCtx.includes(k.toLowerCase()));
     }
 
@@ -1843,6 +1856,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
     const atDepthInjections: { entry: WorldBookEntry; engine: MacroEngine }[] = [];
     const sharedAfterBlocks: { text: string; marker: string }[] = [];
 
+    const matchesGroupBook = worldBookMatcher(activationContext);
     const seenSharedBooks = new Set<string>();
     for (const m of members) {
         for (const wb of m.worldBooks) {
@@ -1851,7 +1865,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
             const bookEngine = new MacroEngine((bookBinderNames.get(wb.id) ?? []).join("、"), resolvedUserName);
             applyTimeContextToMacroEngine(bookEngine, groupTimeContext);
             const activated = (wb.entries || []).filter(entry =>
-                !entry.disable && isWorldBookEntryActivated(entry, activationContext));
+                !entry.disable && matchesGroupBook(entry));
             activated.filter(e => isWBAtDepthPosition(e)).forEach(entry => {
                 atDepthInjections.push({ entry, engine: bookEngine });
             });
@@ -1922,7 +1936,7 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
             if (isSharedBook(wb.id)) return;
             (wb.entries || []).forEach(entry => {
                 if (entry.disable) return;
-                if (isWorldBookEntryActivated(entry, activationContext)) {
+                if (matchesGroupBook(entry)) {
                     activatedEntries.push(entry);
                 }
             });

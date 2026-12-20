@@ -1,4 +1,6 @@
-import { loadInstalledCustomApps } from "./custom-app-storage";
+import { registerTemporary } from "./float-temporary";
+import { kvGet } from "./kv-db";
+import { CUSTOM_APPS_UPDATED_EVENT, loadInstalledCustomApps } from "./custom-app-storage";
 import type { CustomAppChatDirective, CustomAppChatPlusAction, InstalledCustomApp } from "./custom-app-types";
 
 export type RegisteredCustomAppChatDirective = CustomAppChatDirective & {
@@ -134,8 +136,36 @@ function normalizePlusAction(app: InstalledCustomApp, action: CustomAppChatPlusA
   };
 }
 
+// Cache only the derived menu and directive definitions. Check the source
+// on every read so silent installs, updates and uninstalls also invalidate it.
+type ChatMenu = {
+  source: string | null;
+  directives: RegisteredCustomAppChatDirective[];
+  actions: RegisteredCustomAppChatPlusAction[];
+};
+let menu: ChatMenu | undefined;
+if (typeof window !== "undefined") {
+  window.addEventListener(CUSTOM_APPS_UPDATED_EVENT, () => { menu = undefined; });
+}
+registerTemporary("插件菜单", {
+  count: () => menu ? 1 : 0,
+  drop: () => { menu = undefined; },
+});
+function chatMenu() {
+  const source = kvGet("ai_phone_custom_apps_v1");
+  if (!menu || source !== menu.source) {
+    const installed = loadInstalledCustomApps();
+    menu = {source, directives: buildDirectives(installed), actions: buildActions(installed)};
+  }
+  return menu;
+}
+function copyEntries<T>(entries: T[]): T[] {
+  return typeof structuredClone === "function" ? structuredClone(entries) : JSON.parse(JSON.stringify(entries));
+}
 export function loadCustomAppChatDirectives(): RegisteredCustomAppChatDirective[] {
-  const installed = loadInstalledCustomApps();
+  return copyEntries(chatMenu().directives);
+}
+function buildDirectives(installed: InstalledCustomApp[]) {
   const result: RegisteredCustomAppChatDirective[] = [];
   const seen = new Set<string>();
   for (const app of installed) {
@@ -158,7 +188,9 @@ export function loadCustomAppChatDirectives(): RegisteredCustomAppChatDirective[
 }
 
 export function loadCustomAppChatPlusActions(): RegisteredCustomAppChatPlusAction[] {
-  const installed = loadInstalledCustomApps();
+  return copyEntries(chatMenu().actions);
+}
+function buildActions(installed: InstalledCustomApp[]) {
   const result: RegisteredCustomAppChatPlusAction[] = [];
   const seen = new Set<string>();
   for (const app of installed) {

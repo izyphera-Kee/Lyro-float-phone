@@ -12,6 +12,7 @@ import { ImageGenerationSettings } from "./settings/image-generation-settings";
 import { PresetManager } from "./settings/preset-manager";
 import { WorldBookManager } from "./settings/worldbook-manager";
 import { RegexManager } from "./settings/regex-manager";
+import { FloatPerformance } from "./float-performance";
 import { DataManagement } from "./settings/data-management";
 import { UserIdentitySettings } from "./settings/user-identity";
 import { AboutDeclaration } from "./settings/about-declaration";
@@ -50,6 +51,7 @@ type SubPage =
     | "worldbook"
     | "regex"
     | "data"
+    | "performance"
     | "binding"
     | "identity"
     | "cloud"
@@ -66,6 +68,7 @@ const SETTINGS_MENU = [
     { id: "presets", icon: Fingerprint, label: "预设", desc: "角色预设", iconColor: BINDING_ACCENTS.preset , glass: "presets" },
     { id: "worldbook", icon: Globe, label: "世界书", desc: "世界观设定", iconColor: BINDING_ACCENTS.worldBook , glass: "worldbook" },
     { id: "regex", icon: Database, label: "正则规则", desc: "文本替换", iconColor: BINDING_ACCENTS.regex , glass: "regex" },
+    { id: "performance", icon: Activity, label: "运行优化", desc: "本机占用与临时缓存", iconColor: BINDING_ACCENTS.api, glass: "data" },
     { id: "data", icon: Layers, label: "数据管理", desc: "导入导出", iconColor: BINDING_ACCENTS.api , glass: "data" },
     { id: "binding", icon: Link2, label: "配置绑定", desc: "管理全局默认、角色与应用的配置绑定关系", iconColor: BINDING_ACCENTS.identity , glass: "binding" },
     { id: "cloud", icon: CloudUpload, label: "云服务部署", desc: "备份 / 微信 / 推送一站配置", iconColor: BINDING_ACCENTS.api , glass: "" },
@@ -314,7 +317,7 @@ function TypingDiagnostics() {
     };
     const action: CSSProperties = { minHeight: 40, borderRadius: 12, padding: "8px 14px", border: "1px solid currentColor", color: "inherit", background: "transparent", font: "inherit" };
     return <section style={{padding: 16, borderRadius: 18, background: "var(--c-card)", color: "var(--c-text)", fontSize: 14, lineHeight: 1.6}}>
-        <strong>打字流畅度 · 12.20 B</strong>
+        <strong>打字流畅度</strong>
         <div style={{margin: "6px 0 10px"}}>轻量模式在打字时简化输入栏特效，刷新后恢复。诊断只在本机统计耗时、尺寸、事件次数和脚本位置，不读取文字，不上传。</div>
         <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
             <button type="button" style={action} aria-pressed={light} disabled={!!stopTypingProbe} onClick={toggleLight}>{light ? "关闭轻量模式" : "开启轻量模式"}</button>
@@ -532,6 +535,8 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                 return <WorldBookManager isActive />;
             case "regex":
                 return <RegexManager isActive />;
+            case "performance":
+                return <FloatPerformance />;
             case "data":
                 return <DataManagement onNotice={onNotice} />;
             case "binding":
@@ -608,6 +613,12 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
             <PageShell title={title} onBack={handleBack} rightAction={currentPage !== "main" ? subpageRightActions[currentPage] : undefined} bodyRef={pageBodyRef}>
                 {currentPage === "main" && (
                     <div className="page-menu settings-main-menu">
+                        <button type="button" onClick={() => setCurrentPage("performance")}
+                            style={{display:"flex",alignItems:"center",width:"100%",gap:12,textAlign:"left",color:"var(--c-text)",background:"var(--c-card)",padding:16,borderRadius:18,border:"1px solid #77918d30"}}>
+                            <span style={{display:"grid",placeItems:"center",height:40,width:40,borderRadius:14,background:"#136f68",color:"white"}}><Activity size={23} /></span>
+                            <span style={{flex:1}}><strong style={{display:"block",fontSize:16}}>运行优化</strong><span style={{fontSize:13,opacity:.8}}>查看本机占用 · 释放临时缓存</span></span>
+                            <ChevronRight size={18} />
+                        </button>
                         <TypingDiagnostics />
                         {!selfHostedMode && (
                             <button type="button" className="settings-account-card" onClick={() => setAccountSheetOpen(true)}>
