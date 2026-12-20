@@ -3130,3 +3130,6 @@ export function StoryApp({ onClose }: StoryAppProps) {
     </div>
   );
 }
+
+// Read-only guard for desktop handoff. Never interrupt a pending reply.
+export function isStoryHandoffBusy() { return activeStoryGenerationRuns.size > 0; }
