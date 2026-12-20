@@ -788,6 +788,7 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     // Keep the IME's live text in the native field. Only repaint toolbar state
     // on an empty/non-empty transition, and refresh suggestions after a pause.
     const latestText = useRef("");
+    const composing = useRef(false);
     const [hasText, setHasText] = useState(false);
     const [suggestText, setSuggestText] = useState("");
     const suggestionTimer = useRef<number | undefined>(undefined);
@@ -807,16 +808,25 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
     const muteRemainingMs = muteUntilMs > muteNowTick ? muteUntilMs - muteNowTick : 0;
     const inputLocked = isSpectator || muteRemainingMs > 0;
 
-    const setInputText = useCallback((text: string) => {
+    // Keep IME edits in the native node. Only restore on mount or write on app actions.
+    const attachInput = useCallback((node: HTMLTextAreaElement | null) => {
+        textareaRef.current = node;
+        if (node && latestText.current) node.value = latestText.current;
+    }, []);
+    const recordInput = useCallback((text: string, inComposition = false) => {
         latestText.current = text;
-        const field = textareaRef.current;
-        if (field && field.value !== text) field.value = text;
         const filled = Boolean(text.trim());
         setHasText(filled);
         window.clearTimeout(suggestionTimer.current);
+        if (inComposition) return;
         if (filled) suggestionTimer.current = window.setTimeout(() => setSuggestText(latestText.current), 150);
         else setSuggestText("");
     }, []);
+    const setInputText = useCallback((text: string) => {
+        const field = textareaRef.current;
+        if (field && field.value !== text) field.value = text;
+        recordInput(text);
+    }, [recordInput]);
 
     const resetTextareaHeight = () => {
         if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -939,25 +949,34 @@ const ChatTextInputBar = memo(forwardRef<ChatTextInputHandle, {
             )}
             <Entry {...(isIMessage ? {className:"chat-composer-entry"} : {})}>
             <textarea
-                ref={textareaRef}
+                ref={attachInput}
                 rows={1}
-                defaultValue={latestText.current}
-                onChange={e => {
-                    setInputText(e.target.value);
-                    setSuggestClosed(false);
-                    scheduleTextareaResize(e.target, isIMessage ? 72 : 120);
+                onCompositionStart={() => {
+                    composing.current = true;
+                    window.clearTimeout(suggestionTimer.current);
+                    setSuggestClosed(true);
                 }}
-                onFocus={(e) => {
-                    if (panelOpen) {
-                        e.target.blur();
-                        onClosePanels();
-                        const target = e.target as HTMLTextAreaElement;
-                        requestAnimationFrame(() => requestAnimationFrame(() => target.focus()));
+                onCompositionEnd={e => {
+                    composing.current = false;
+                    recordInput(e.currentTarget.value);
+                    setSuggestClosed(document.activeElement !== e.currentTarget);
+                    scheduleTextareaResize(e.currentTarget, isIMessage ? 72 : 120);
+                }}
+                onInput={e => {
+                    const active = composing.current || (e.nativeEvent as InputEvent).isComposing;
+                    recordInput(e.currentTarget.value, active);
+                    if (!active) {
+                        setSuggestClosed(false);
+                        scheduleTextareaResize(e.currentTarget, isIMessage ? 72 : 120);
                     }
+                }}
+                onFocus={() => {
+                    if (panelOpen) onClosePanels();
                     setSuggestClosed(false);
                 }}
-                onBlur={() => setSuggestClosed(true)}
+                onBlur={() => { composing.current = false; setSuggestClosed(true); }}
                 onKeyDown={e => {
+                    if (composing.current || e.nativeEvent.isComposing) return;
                     if (e.key === "Escape") {
                         setSuggestClosed(true);
                         return;
@@ -1131,6 +1150,7 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
 }, ref) {
     const [hasText, setHasText] = useState(false);
     const inputTextRef = useRef("");
+    const composing = useRef(false);
     const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
     const setInputText = useCallback((text: string) => {
@@ -1197,21 +1217,22 @@ const OfflineTextInputBar = memo(forwardRef<OfflineTextInputHandle, {
             <textarea
                 ref={textareaRef}
                 rows={1}
-                defaultValue={inputTextRef.current}
-                onChange={e => {
-                    inputTextRef.current = e.target.value;
-                    setInputText(e.target.value);
-                    scheduleTextareaResize(e.target, 120);
+                onCompositionStart={() => { composing.current = true; }}
+                onCompositionEnd={e => {
+                    composing.current = false;
+                    inputTextRef.current = e.currentTarget.value;
+                    setHasText(Boolean(inputTextRef.current.trim()));
+                    scheduleTextareaResize(e.currentTarget, 120);
                 }}
-                onFocus={(e) => {
-                    if (showEmojiPanel) {
-                        e.target.blur();
-                        onCloseEmojiPanel();
-                        const target = e.target as HTMLTextAreaElement;
-                        requestAnimationFrame(() => requestAnimationFrame(() => target.focus()));
-                    }
+                onInput={e => {
+                    inputTextRef.current = e.currentTarget.value;
+                    setHasText(Boolean(inputTextRef.current.trim()));
+                    if (!composing.current && !(e.nativeEvent as InputEvent).isComposing) scheduleTextareaResize(e.currentTarget, 120);
                 }}
+                onFocus={() => { if (showEmojiPanel) onCloseEmojiPanel(); }}
+                onBlur={() => { composing.current = false; }}
                 onKeyDown={e => {
+                    if (composing.current || e.nativeEvent.isComposing) return;
                     if (shouldSendChatInputOnEnter(e, enterToSendEnabled)) {
                         e.preventDefault();
                         handleSubmit();
@@ -5866,6 +5887,26 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
         return id;
     }, []);
 
+    // Derive display text and neighbours once per projection. Long runs of hidden
+    // tool messages must not make every bubble scan the whole run in both directions.
+    const chatFlow = useMemo(() => {
+        let previous: RenderChatMessage | null = null;
+        const rows = projectedMessages.map((msg, idx) => {
+            const grouped = voiceCallGroups.memberSet.has(idx);
+            const content = grouped ? "" : getMessageDisplayContent(msg);
+            const hidden = grouped || isHiddenChatFlowMessage(msg, content);
+            const row = { content, hidden, previous, next: null as RenderChatMessage | null };
+            if (!hidden) previous = msg;
+            return row;
+        });
+        let next: RenderChatMessage | null = null;
+        for (let i = rows.length - 1; i >= 0; --i) {
+            rows[i].next = next;
+            if (!rows[i].hidden) next = projectedMessages[i];
+        }
+        return rows;
+    }, [getMessageDisplayContent, projectedMessages, voiceCallGroups.memberSet]);
+
     const visibleSelectableMessageIds = useMemo(() => {
         const ids: string[] = [];
         const seen = new Set<string>();
@@ -5873,13 +5914,12 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
             if (voiceCallGroups.memberSet.has(idx)) return;
             const storedId = getSelectableStoredMessageId(msg);
             if (!storedId || seen.has(storedId)) return;
-            const displayContent = getMessageDisplayContent(msg);
-            if (isHiddenChatFlowMessage(msg, displayContent)) return;
+            if (chatFlow[idx].hidden) return;
             seen.add(storedId);
             ids.push(storedId);
         });
         return ids;
-    }, [getMessageDisplayContent, getSelectableStoredMessageId, projectedMessages, voiceCallGroups.memberSet]);
+    }, [chatFlow, getSelectableStoredMessageId, projectedMessages, voiceCallGroups.memberSet]);
 
     const multiDeleteTargetIds = useMemo(() => {
         if (selectedMessageIds.size === 0) return [];
@@ -6539,23 +6579,13 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     const renderMsg = msg;
                     const isSystemInstruction = isSystemInstructionMessage(renderMsg);
                     const isCompactSystemInstruction = isSystemInstruction && renderMsg.mediaData?.compactSystemInstruction === true;
-                    const bubbleDisplayContent = getMessageDisplayContent(renderMsg);
-                    let prevVisibleMsg: RenderChatMessage | null = null;
-                    for (let prevIdx = idx - 1; prevIdx >= 0; prevIdx -= 1) {
-                        if (voiceCallGroups.memberSet.has(prevIdx)) continue;
-                        const candidate = projectedMessages[prevIdx];
-                        const candidateDisplayContent = getMessageDisplayContent(candidate);
-                        if (isHiddenChatFlowMessage(candidate, candidateDisplayContent)) continue;
-                        prevVisibleMsg = candidate;
-                        break;
-                    }
+                    const { content: bubbleDisplayContent, hidden: hiddenEmpty, previous: prevVisibleMsg, next: nextVisibleMsg } = chatFlow[idx];
                     const showTime = shouldShowTimestamp(msg.createdAt, prevVisibleMsg?.createdAt ?? null);
                     const isConsecutive = prevVisibleMsg && !showTime && uiRole(prevVisibleMsg) === uiRole(msg) && uiRole(msg) !== "system"
                         && (!session.isGroup || prevVisibleMsg.senderCharacterId === msg.senderCharacterId);
                     // Hide bubbles with no visible content (empty text, stripped music tags, etc.)
                     const visibleContent = getChatFlowVisibleContent(renderMsg, bubbleDisplayContent);
                     const isVisualMedia = isChatVisualMedia(renderMsg);
-                    const hiddenEmpty = isHiddenChatFlowMessage(renderMsg, bubbleDisplayContent);
                     const hasFoldedPanel = !!(renderMsg.statusPanel || renderMsg.innerMonologue);
                     // 内心卡片只展示本轮实际输出的状态值；旧数据没有 freshStateValues 时回退到合并快照
                     const cardStateValues = msg.freshStateValues ?? msg.stateValues;
@@ -6569,15 +6599,6 @@ export function ChatRoom({ session, onBack, onDeleted, onUserMessageSent, contac
                     const isMultiSelected = !!selectableStoredId && selectedMessageIds.has(selectableStoredId);
                     const blacklistEvent = msg.mediaData?.blacklistEvent;
                     const isBlacklistEventExpanded = Boolean(blacklistEvent && expandedBlacklistEventIds.has(msg.id));
-                    let nextVisibleMsg: RenderChatMessage | null = null;
-                    for (let nextIdx = idx + 1; nextIdx < projectedMessages.length; nextIdx += 1) {
-                        if (voiceCallGroups.memberSet.has(nextIdx)) continue;
-                        const candidate = projectedMessages[nextIdx];
-                        const candidateDisplayContent = getMessageDisplayContent(candidate);
-                        if (isHiddenChatFlowMessage(candidate, candidateDisplayContent)) continue;
-                        nextVisibleMsg = candidate;
-                        break;
-                    }
                     const nextIsSameSpeaker = nextVisibleMsg && uiRole(nextVisibleMsg) === uiRole(msg) && uiRole(msg) !== "system"
                         && (!session.isGroup || nextVisibleMsg.senderCharacterId === msg.senderCharacterId);
                     const isTail = !nextVisibleMsg || !nextIsSameSpeaker || shouldShowTimestamp(nextVisibleMsg.createdAt, msg.createdAt);
