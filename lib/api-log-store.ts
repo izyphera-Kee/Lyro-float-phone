@@ -107,31 +107,52 @@ function truncateEntryForLog(entry: Omit<DebugInfo, "id" | "timestamp">): Omit<D
     };
 }
 
-function serializeLogsForStorage(logs: DebugInfo[], maxCount: number, maxSerializedChars: number): string {
-    const candidates = logs.slice(-maxCount);
-    const newestFirst: string[] = [];
-    let serializedChars = 2; // []
+// Keep only lengths plus the same string already held by kv-db. A cold start,
+// import or external replacement falls back to the original normalization path.
+const logLayouts = new Map<string, { raw: string; lengths: number[] }>();
 
-    // 每条只序列化一次，避免超预算时反复 stringify 整个日志环造成主线程卡顿。
-    for (let index = candidates.length - 1; index >= 0; index -= 1) {
-        const serialized = JSON.stringify(candidates[index]);
-        const entryChars = serialized.length;
-        const separatorChars = newestFirst.length > 0 ? 1 : 0;
-        if (serializedChars + separatorChars + entryChars > maxSerializedChars) break;
-        newestFirst.push(serialized);
-        serializedChars += separatorChars + entryChars;
+function appendLog(key: string, entry: DebugInfo, maxCount: number, maxChars: number): void {
+    const raw = kvGet(key);
+    const layout = logLayouts.get(key);
+    const newest = JSON.stringify(entry);
+    let lengths: number[];
+    let body = "";
+    let previous: string[] | undefined;
+    let bodyLength: number;
+    if (layout && layout.raw === raw) {
+        lengths = layout.lengths.slice();
+        body = layout.raw.slice(1, -1);
+        bodyLength = body.length;
+    } else {
+        previous = _loadLogs(key).slice(1 - maxCount).map(item => JSON.stringify(item));
+        lengths = previous.map(item => item.length);
+        bodyLength = lengths.reduce((sum, length) => sum + length + 1, -1);
     }
 
-    // Reuse the already serialized entries. Do not stringify the entire ring a second time.
-    return `[${newestFirst.reverse().join(",")}]`;
+    // Cut only at known record boundaries, including commas between entries.
+    let start = 0;
+    while (lengths.length && (lengths.length >= maxCount || bodyLength - start + newest.length + 3 > maxChars)) {
+        start += lengths.shift()! + 1;
+    }
+    if (newest.length + 2 > maxChars) {
+        kvSet(key, "[]");
+        logLayouts.delete(key);
+        return;
+    }
+    const next = previous
+        ? `[${previous.slice(previous.length - lengths.length).concat(newest).join(",")}]`
+        : ["[", lengths.length ? body.slice(start) : "", lengths.length ? "," : "", newest, "]"].join("");
+    lengths.push(newest.length);
+    kvSet(key, next);
+    logLayouts.set(key, { raw: next, lengths });
 }
 
 export function getApiLogs(): DebugInfo[] { return _loadLogs(API_LOGS_KEY); }
-export function clearApiLogs(): void { try { kvRemove(API_LOGS_KEY); } catch { } }
+export function clearApiLogs(): void { try { logLayouts.delete(API_LOGS_KEY); kvRemove(API_LOGS_KEY); } catch { } }
 
 /** 工坊专用调用记录（仅工坊 UI 读取，与底层日志完全隔离）。 */
 export function getQaApiLogs(): DebugInfo[] { return _loadLogs(QA_LOGS_KEY); }
-export function clearQaApiLogs(): void { try { kvRemove(QA_LOGS_KEY); } catch { } }
+export function clearQaApiLogs(): void { try { logLayouts.delete(QA_LOGS_KEY); kvRemove(QA_LOGS_KEY); } catch { } }
 
 /** 追加一条调用日志（id/timestamp 自动生成、超限文本截断），超出数量/体积上限时裁掉最旧的记录。 */
 export function pushApiLog(entry: Omit<DebugInfo, "id" | "timestamp">): void {
@@ -142,12 +163,10 @@ export function pushApiLog(entry: Omit<DebugInfo, "id" | "timestamp">): void {
     const maxCount = isQa ? MAX_QA_API_LOGS : MAX_API_LOGS;
     const maxSerializedChars = isQa ? MAX_QA_LOGS_SERIALIZED_CHARS : MAX_API_LOGS_SERIALIZED_CHARS;
     try {
-        const logs = _loadLogs(key);
-        logs.push({
+        appendLog(key, {
             ...truncateEntryForLog(entry),
             id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
             timestamp: new Date().toISOString(),
-        });
-        kvSet(key, serializeLogsForStorage(logs, maxCount, maxSerializedChars));
+        }, maxCount, maxSerializedChars);
     } catch { /* 日志写入失败不影响主流程 */ }
 }
