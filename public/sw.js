@@ -2,35 +2,42 @@ const CACHE_VERSION = "ai-phone-pwa-v13";
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
-const PRECACHE_URLS = [
-  "/",
-  "/manifest.json",
-  "/icon-192.png",
-  "/icon-512.png",
-];
+// Reuse v13. An upgrade during a partial outage must not evict working files.
+const HOME = new URL("/", self.location.origin).href;
+const RECOVERY = "/float-recovery.html";
+const isLink = p => /^\/float-link(?:\.html)?\/?$/.test(p);
+const isRecovery = p => /^\/float-recovery(?:\.html)?\/?$/.test(p);
+const isShell = p => p === "/" || isLink(p) || isRecovery(p);
+const html = r => r && r.status === 200 && /^text\/html\b/i.test(r.headers.get("content-type") || "");
+const retryable = r => r && [500, 502, 503, 504].includes(r.status) && !r.headers.has("retry-after");
 
-self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(STATIC_CACHE)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
-      .then(() => self.skipWaiting())
-  );
+async function lookup(store, key) {
+  try { return await (await caches.open(store)).match(key); } catch { return undefined; }
+}
+async function keep(store, key, response) {
+  try { await (await caches.open(store)).put(key, response.clone()); } catch { /* storage optional */ }
+}
+
+self.addEventListener("install", event => {
+  // Do not require every icon and the homepage to be available at install time.
+  event.waitUntil(self.skipWaiting());
 });
 
-self.addEventListener("activate", (event) => {
-  event.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(
-        keys
-          .filter((key) => !key.startsWith(CACHE_VERSION))
-          .map((key) => caches.delete(key))
-      ))
-      // 刷新预缓存的 "/" 快照：它是离线导航的最终兜底，若停留在旧部署版本，
-      // 引用的旧 hash CSS/JS 已 404，会渲染出无样式页面（文字堆在左上角）。
-      .then(() => caches.open(STATIC_CACHE))
-      .then((cache) => cache.add(new Request("/", { cache: "reload" })).catch(() => {}))
-      .then(() => self.clients.claim())
-  );
+async function warm(path) {
+  const url = new URL(path, HOME).href;
+  if (await lookup(STATIC_CACHE, url)) return;
+  const r = await fetch(url, {cache:"no-cache", signal:AbortSignal.timeout(8000)});
+  if (r.status === 200 && (isShell(path) ? html(r) : !html(r))) await keep(STATIC_CACHE, url, r);
+}
+
+self.addEventListener("activate", event => {
+  event.waitUntil(self.clients.claim());
+});
+self.addEventListener("message", event => {
+  if (event.data === "float-startup-ping") event.ports[0]?.postMessage("float-startup-1");
+  if (event.data === "float-warm-shell") {
+    event.waitUntil(Promise.allSettled(["/", RECOVERY, "/manifest.json", "/icon-192.png", "/icon-512.png"].map(warm)));
+  }
 });
 
 function isCacheableRequest(request) {
@@ -42,36 +49,63 @@ function isCacheableRequest(request) {
   return ["font", "image", "script", "style", "worker"].includes(request.destination);
 }
 
-async function networkFirst(request) {
-  const cache = await caches.open(RUNTIME_CACHE);
+// Only GETs for the application shell or its static resources enter here.
+// A network exception and an HTTP 500 follow the same bounded recovery path.
+async function loadResource(request) {
+  let first;
   try {
-    const response = await fetch(request);
-    if (response.ok) {
-      try {
-        await cache.put(request, response.clone());
-        if(request.mode === "navigate" && new URL(request.url).pathname === "/") await (await caches.open(STATIC_CACHE)).put("/", response.clone());
-      } catch { /* Cache quota failures must not replace a fresh online page with an old shell. */ }
-    }
-    return response;
+    first = await fetch(request);
+    if (!retryable(first)) return first;
   } catch (error) {
-    const cached = await cache.match(request);
-    if (cached) return cached;
-    const fallback = await caches.match("/");
-    if (fallback) return fallback;
-    throw error;
+    if (request.signal.aborted || self.navigator?.onLine === false) throw error;
   }
+  await new Promise(resolve => setTimeout(resolve, 450));
+  if (request.signal.aborted) throw new Error("cancelled");
+  try { return await fetch(request, {cache:"reload"}); }
+  catch (error) { if (first) return first; throw error; }
 }
 
-// 静态资源（字体/图片/脚本/样式/模型）用 cache-first：命中缓存直接返回，
-// 不再每次都在后台把整份文件重新拉一遍校验。字体动辄 7~24MB，旧的
-// stale-while-revalidate 会持续重下，是带宽爆掉的主因之一。
-// 需要更新缓存内容时，升 CACHE_VERSION 即可让旧缓存在 activate 时清空。
+async function networkFirst(request) {
+  const url = new URL(request.url);
+  let response;
+  try { response = await loadResource(request); }
+  catch (e) { if (request.signal.aborted) throw e; }
+  if (response && response.status < 500) {
+    if (html(response) && !url.search && !response.redirected) {
+      await keep(RUNTIME_CACHE, request, response);
+      if (url.pathname === "/") await keep(STATIC_CACHE, HOME, response);
+    }
+    return response;
+  }
+  // Keep the URL, origin and normal phone-ownership check. Do not substitute
+  // a home page for the handoff page, or cache a pairing link or API response.
+  if (!url.search || (url.pathname === "/" && url.search === "?review=local")) {
+    const key = url.pathname === "/" ? HOME : request;
+    const prior = await lookup(RUNTIME_CACHE, key);
+    if (html(prior)) return prior;
+    const saved = await lookup(STATIC_CACHE, key);
+    if (html(saved)) return saved;
+  }
+  return new Response(`<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1"><title>Float · 暂时无法加载</title>
+    <body style="margin:12vh auto;padding:22px;max-width:430px;background:#f6faf8;color:#213e3b;font:16px/1.7 system-ui">
+    <h2>页面暂时没能打开</h2><p>服务器暂时没有响应或网络中断。请保留原来的应用和网站数据，稍后再试。</p>
+    <p>如果正在换机，先在原机核对进度。</p>
+    <a style="display:inline-block;padding:12px 25px;border-radius:16px;background:#15665f;color:white;text-decoration:none"
+      href="${isLink(url.pathname) ? "/float-link.html" : "/"}">重新打开</a></body></html>`,
+    {status:503, headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store"}});
+}
+
 async function cacheFirst(request) {
-  const cache = await caches.open(RUNTIME_CACHE);
-  const cached = await cache.match(request);
+  const cached = await lookup(RUNTIME_CACHE, request);
   if (cached) return cached;
-  const response = await fetch(request);
-  if (response.ok) cache.put(request, response.clone());
+  const path = new URL(request.url).pathname;
+  const critical = path.startsWith("/_next/static/") || /^\/float-[a-z-]+\.mjs$/.test(path);
+  const response = critical ? await loadResource(request) : await fetch(request);
+  if (response.status === 200 && !(critical && html(response))) {
+    const copy = response.clone();
+    caches.open(RUNTIME_CACHE).then(cache=>cache.put(request, copy)).catch(()=>{});
+  }
   return response;
 }
 
@@ -176,13 +210,15 @@ self.addEventListener("notificationclick", (event) => {
   );
 });
 
-self.addEventListener("fetch", (event) => {
-  const { request } = event;
+self.addEventListener("fetch", event => {
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
   if (request.mode === "navigate") {
-    event.respondWith(networkFirst(request));
+    if (isShell(url.pathname)) event.respondWith(networkFirst(request));
     return;
   }
-  if (isCacheableRequest(request)) {
-    event.respondWith(cacheFirst(request));
-  }
+  if (/^\/(?:\.netlify|api|auth|verify|shortcut-run)(?:\/|$)/.test(url.pathname)) return;
+  if (isCacheableRequest(request)) event.respondWith(cacheFirst(request));
 });

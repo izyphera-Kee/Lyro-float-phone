@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; worker-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>恢复启动 · Float</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f7f4;color:#173e3a;font:16px/1.65 system-ui,sans-serif}
+main{margin:9vh auto 0;max-width:480px;padding:22px}header{font-size:13px;letter-spacing:2px;color:#4e7470;font-weight:650}
+section{background:white;border-radius:24px;padding:22px;margin:14px 0;border:1px solid #dfeae5}
+h1{font-size:26px;margin:4px 0 14px}p{margin:10px 0}button,a{display:block;text-align:center;font:inherit;font-weight:600;border-radius:16px;padding:12px 8px;text-decoration:none;width:100%}
+button{background:#186760;color:#fff;border:none;margin-top:18px}button:disabled{opacity:.55}
+a{color:#186760}small{display:block;font-size:14px;color:#506e68}
+output{display:block;font-size:15px;font-weight:550;margin-top:12px}
+</style>
+</head>
+<body><main>
+<header>FLOAT ／ 启动帮助</header>
+<section>
+<h1>恢复启动</h1>
+<p>在平时打开 Float 的浏览器中使用。这里只更新打开页面所需的程序，保留原来的聊天、世界书和插件。</p>
+<small>无需导入备份或重新配对。若从其他应用打开，请先切回原浏览器。</small>
+<button id="repair">检查并更新启动程序</button>
+<output id="status" role="status" aria-live="polite"></output>
+</section>
+<a href="/">返回 Float 首页</a>
+<small>如果仍然打不开，请保留原图标及网站数据。请勿在另一台手机上接管。</small>
+</main>
+<script>
+const button=document.getElementById("repair"), info=document.getElementById("status");
+button.onclick=async()=>{
+  button.disabled=true;
+  info.textContent="正在连接原站，请保持本页打开…";
+  let timer;
+  async function update(){
+    const sw=navigator.serviceWorker;
+    const reg=await sw.register("/sw.js",{scope:"/",updateViaCache:"none"});
+    const candidate=reg.installing || reg.waiting || reg.active;
+    if(!candidate)throw Error();
+    if(candidate.state!=="activated")await new Promise((resolve,reject)=>{
+      const check=()=>{
+        if(candidate.state==="redundant")reject(Error());
+        if(candidate.state==="activated")resolve();
+      };
+      candidate.addEventListener("statechange",check);
+      check();
+    });
+    await new Promise((resolve,reject)=>{
+      const pipe=new MessageChannel();
+      pipe.port1.onmessage=event=>{
+        pipe.port1.close();
+        if(event.data==="float-startup-1")resolve();else reject(Error());
+      };
+      candidate.postMessage("float-startup-ping",[pipe.port2]);
+    });
+  }
+  try{
+    if(!("serviceWorker" in navigator)){
+      info.textContent="当前浏览器不支持启动更新。请用原来安装 Float 的浏览器打开。";
+      return;
+    }
+    await Promise.race([update(),new Promise((_,reject)=>{timer=setTimeout(reject,15000)})]);
+    info.textContent="启动程序已就绪。请从原来的桌面图标进入 Float，等待进度核对。";
+  }catch{
+    info.textContent="暂时无法确认更新。请检查网络后再试，无需清理数据。";
+  }finally{clearTimeout(timer);button.disabled=false;}
+};
+</script></body></html>
