@@ -24,6 +24,10 @@ export function useChatBottomReserve<TWrapper extends HTMLElement, TScroll exten
         const wrapper = wrapperRef.current;
         if (!wrapper) return;
 
+        // Cached rooms remain mounted while another session owns the keyboard.
+        // A display:none -> visible transition notifies the overlay ResizeObserver.
+        const layer = wrapper.closest<HTMLElement>(".chat-room-layer");
+        const hidden = () => layer?.style.display === "none";
         let frame = 0;
         let bottomScrollFrame = 0;
         let observer: ResizeObserver | null = null;
@@ -33,12 +37,13 @@ export function useChatBottomReserve<TWrapper extends HTMLElement, TScroll exten
             bottomScrollFrame = window.requestAnimationFrame(() => {
                 bottomScrollFrame = 0;
                 const el = scrollRef.current;
-                if (el) el.scrollTop = el.scrollHeight;
+                if (el && !hidden()) el.scrollTop = el.scrollHeight;
             });
         };
 
         const measure = () => {
             frame = 0;
+            if (observer && hidden()) return;
             const overlay = findBottomOverlay(wrapper);
             if (!overlay) {
                 wrapper.style.removeProperty(CHAT_BOTTOM_RESERVE_CSS_VAR);
@@ -52,7 +57,10 @@ export function useChatBottomReserve<TWrapper extends HTMLElement, TScroll exten
             const height = Math.ceil(overlay.offsetHeight || overlay.getBoundingClientRect().height);
 
             if (height > 0) {
-                wrapper.style.setProperty(CHAT_BOTTOM_RESERVE_CSS_VAR, `${height}px`);
+                const next = `${height}px`;
+                if (wrapper.style.getPropertyValue(CHAT_BOTTOM_RESERVE_CSS_VAR) !== next) {
+                    wrapper.style.setProperty(CHAT_BOTTOM_RESERVE_CSS_VAR, next);
+                }
             } else {
                 wrapper.style.removeProperty(CHAT_BOTTOM_RESERVE_CSS_VAR);
             }
@@ -61,7 +69,7 @@ export function useChatBottomReserve<TWrapper extends HTMLElement, TScroll exten
         };
 
         const requestMeasure = () => {
-            if (frame) window.cancelAnimationFrame(frame);
+            if (frame || (observer && hidden())) return;
             frame = window.requestAnimationFrame(measure);
         };
 

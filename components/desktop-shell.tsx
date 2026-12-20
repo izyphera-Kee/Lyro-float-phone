@@ -3869,7 +3869,14 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     if (activeApp !== null) {
       const workspace = shell.querySelector(".phone-workspace");
       if (workspace) {
-        observer = new MutationObserver(detect);
+        observer = new MutationObserver(records => {
+          // Changes wholly inside an existing composer (IME controls, sticker
+          // results, draft buttons) don't change the page behind the status bar.
+          // Mount/unmount and mixed batches still reach detect via the parent.
+          if (records.every(({ target }) => target instanceof Element &&
+            target.closest(".chat-input-bar, .story-composer"))) return;
+          detect();
+        });
         observer.observe(workspace, { childList: true, subtree: true });
       }
     }

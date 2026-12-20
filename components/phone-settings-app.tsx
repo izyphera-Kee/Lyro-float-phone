@@ -120,7 +120,15 @@ function armTypingProbe() {
     let events = 0, pending = -1, maxQueue = 0, viewportEvents = 0, longTasks = 0, longest = 0;
     let low = Infinity, high = 0, maxOffset = 0, clearance: number | null = null;
     let observer: PerformanceObserver | undefined;
-    let before = 0, starts = 0, ends = 0, lostFocus = false;
+    let before = 0, starts = 0, ends = 0, segments = 0, elapsed = 0;
+    let chat = false, story = false, finished = false, peak = 0, peakAt = 0;
+    let gotTasks = false, gotFrames = false;
+    const inspectTasks = (entries: PerformanceEntry[]) => {
+        for (const entry of entries) {
+            if (entry.startTime < started) continue;
+            longTasks++; longest = Math.max(longest, entry.duration);
+        }
+    };
     let framesObserver: PerformanceObserver | undefined;
     let maxRender = 0, maxScript = 0, maxLayout = 0, scriptLabel = "";
     const countEdit = (event: Event) => {
@@ -128,7 +136,7 @@ function armTypingProbe() {
         else if (event.type === "compositionstart") starts++;
         else if (event.type === "compositionend") ends++;
     };
-    const blurred = () => { lostFocus = true; finish(); };
+    const blurred = () => { pause(); report(); };
     type FrameEntry = PerformanceEntry & {
         renderStart?: number;
         scripts?: Array<{ duration: number; forcedStyleAndLayoutDuration?: number; sourceURL?: string; sourceCharPosition?: number; invoker?: string }>;
@@ -174,8 +182,12 @@ function armTypingProbe() {
         if (previous - started < 1000) opening = Math.max(opening, gap);
         else { typing = Math.max(typing, gap); if (gap >= 50) missed++; }
         previous = now;
-        if (pending >= 0) { delays.push(now - pending); pending = -1; }
-        if (now - started >= 12000 || !field?.isConnected) { finish(); return; }
+        if (pending >= 0) {
+            const delay = now - pending;
+            if (delay > peak) { peak = delay; peakAt = elapsed + now - started; }
+            delays.push(delay); pending = -1;
+        }
+        if (!field?.isConnected) { blurred(); return; }
         if (clearance === null && viewport && now - started >= 1200) {
             const bar = field.closest(".chat-input-bar, .story-composer");
             if (bar) clearance = Math.round(viewport.height + viewport.offsetTop - bar.getBoundingClientRect().bottom);
@@ -188,16 +200,14 @@ function armTypingProbe() {
         field = target;
         started = previous = performance.now();
         sampleViewport();
-        clearTimeout(timer);
-        timer = window.setTimeout(finish, 12500);
+        if (target.closest(".story-composer")) story = true; else chat = true;
+        if (++segments === 1) {
+            clearTimeout(timer);
+            timer = window.setTimeout(finish, 300000);
+        }
         try {
             if (typeof PerformanceObserver !== "undefined" && PerformanceObserver.supportedEntryTypes?.includes("longtask")) {
-                observer = new PerformanceObserver(list => {
-                    for (const entry of list.getEntries()) {
-                        if (entry.startTime < started) continue;
-                        longTasks++; longest = Math.max(longest, entry.duration);
-                    }
-                });
+                observer = new PerformanceObserver(list => inspectTasks(list.getEntries()));
                 observer.observe({ entryTypes: ["longtask"] });
             }
         } catch { observer?.disconnect(); observer = undefined; }
@@ -212,15 +222,27 @@ function armTypingProbe() {
         } catch { framesObserver?.disconnect(); framesObserver = undefined; }
         for (const name of ["beforeinput", "compositionstart", "compositionend"]) field.addEventListener(name, countEdit);
         field.addEventListener("blur", blurred);
+        gotTasks ||= Boolean(observer);
+        gotFrames ||= Boolean(framesObserver);
         frame = requestAnimationFrame(tick);
-        publishTypingReport("正在测量，连续打字约 12 秒后回到这里查看。");
+        if (segments === 1) publishTypingReport("测量中，照常打字即可。可切换聊天或剧情，卡顿后回设置点「结束测量」。");
     }
     function finish() {
+        if (finished) return;
+        finished = true;
         clearTimeout(timer);
-        cancelAnimationFrame(frame);
         document.removeEventListener("focusin", focus, true);
         document.removeEventListener("visibilitychange", visibility);
         window.removeEventListener("pagehide", finish);
+        stopTypingProbe = null;
+        pause();
+        report();
+    }
+    function pause() {
+        if (!field) return;
+        cancelAnimationFrame(frame);
+        elapsed += performance.now() - started;
+        pending = -1;
         document.removeEventListener("input", input, true);
         for (const name of ["beforeinput", "compositionstart", "compositionend"]) field?.removeEventListener(name, countEdit);
         field?.removeEventListener("blur", blurred);
@@ -230,24 +252,31 @@ function armTypingProbe() {
         }
         viewport?.removeEventListener("resize", viewportChanged);
         viewport?.removeEventListener("scroll", viewportChanged);
-        observer?.disconnect();
-        stopTypingProbe = null;
-        if (!field) { publishTypingReport("测量已结束，未检测到聊天或剧情输入框。"); return; }
+        if (observer) {
+            inspectTasks(observer.takeRecords());
+            observer.disconnect();
+        }
+        observer = framesObserver = undefined;
+        field = null;
+    }
+    function report() {
+        if (!segments) { publishTypingReport("测量已结束，未检测到聊天或剧情输入框。"); return; }
         delays.sort((a,b) => a-b);
         const ms = (n: number) => Math.round(n) + "ms";
-        const kind = field.closest(".story-composer") ? "剧情" : "聊天";
+        const kind = chat && story ? "聊天及剧情" : story ? "剧情" : "聊天";
         const mode = document.getElementById("float-light-composer") ? "轻量" : "常规";
         const size = window.innerWidth + "×" + window.innerHeight;
         publishTypingReport([
-            kind + " · " + mode + " · " + size + " · " + ((performance.now()-started)/1000).toFixed(1) + "秒",
+            kind + " · " + mode + " · " + size + " · " + (elapsed/1000).toFixed(1) + "秒 · " + segments + "段" + (finished ? "" : "（暂停中）"),
             "编辑前 " + before + "，输入 " + events + "，选词开始/结束 " + starts + "/" + ends,
-            "最长排队 " + ms(maxQueue) + (lostFocus ? " · 失焦结束" : !field.isConnected ? " · 输入框已移除" : ""),
-            ...(framesObserver ? ["慢帧中渲染阶段最长 " + ms(maxRender) + "，强制布局最长 " + ms(maxLayout),
+            "最长排队 " + ms(maxQueue),
+            ...(gotFrames ? ["慢帧中渲染阶段最长 " + ms(maxRender) + "，强制布局最长 " + ms(maxLayout),
                 maxScript ? "最慢" + scriptLabel + " · " + ms(maxScript) : "慢帧中无可识别脚本"] : ["设备未提供慢帧来源"]),
             "输入到下一帧 P95 " + (delays.length ? ms(delays[Math.ceil(delays.length*.95)-1]) : "无样本"),
-            "首秒最长帧间隔 " + ms(opening) + "，之后 " + ms(typing),
+            "输入到下一帧最慢 " + (delays.length ? ms(peak) + "（累计第 " + (peakAt/1000).toFixed(1) + " 秒）" : "无样本"),
+            "每段首秒最长帧间隔 " + ms(opening) + "，之后 " + ms(typing),
             "首秒后 ≥50ms 帧间隔 " + missed + " 次",
-            "主线程长任务 " + (observer ? longTasks + " 次，最长 " + ms(longest) : "设备未提供"),
+            "主线程长任务 " + (gotTasks ? longTasks + " 次，最长 " + ms(longest) : "设备未提供"),
             viewport ? "可视高度 " + Math.round(low) + "~" + Math.round(high) + "，偏移 " + Math.round(maxOffset) + "，变化 " + viewportEvents + " 次" : "无视口数据",
             "功能栏下方余量 " + (clearance === null ? "未采到" : clearance + "px"),
         ].join("\n"));
@@ -257,7 +286,7 @@ function armTypingProbe() {
     document.addEventListener("focusin", focus, true);
     document.addEventListener("visibilitychange", visibility);
     window.addEventListener("pagehide", finish);
-    publishTypingReport("请在两分钟内打开聊天或剧情，点输入框连续打字 12 秒。无需发送，回到设置查看结果。");
+    publishTypingReport("两分钟内点开聊天或剧情输入框，最多测 5 分钟。失焦暂停，重新点入继续。卡顿后回这里点「结束测量」，无需发送消息。");
 }
 
 function TypingDiagnostics() {
