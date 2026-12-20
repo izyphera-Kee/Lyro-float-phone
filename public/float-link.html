@@ -4,7 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-<title>双机接续 · Float</title>
+<title>保存与换机 · Float</title>
 <style>
 [hidden]{display:none!important}*{box-sizing:border-box}body{margin:0;background:#fcfaf2;color:#29484e;font:16px/1.65 system-ui,sans-serif}
 main{max-width:520px;margin:auto;padding:calc(20px + env(safe-area-inset-top)) 20px calc(30px + env(safe-area-inset-bottom))}
@@ -26,12 +26,39 @@ details{margin:10px 0}#warn{color:#91451b}#back{background:transparent;border:0}
 #receipt{white-space:pre-line;background:#f2f6f3;padding:12px 14px;border-radius:14px;font-size:15px;font-weight:600}
 #receipt[data-kind=ok]{background:#e1f3e7;color:#245d45}#receipt[data-kind=warn]{background:#fff0dc;color:#844c1f}
 #saveHelp{margin-top:8px}
+
+header{background:none;padding:8px 4px}
+header small{letter-spacing:1px;font-weight:600}
+#headline{font-size:clamp(23px,6vw,29px);line-height:1.45;margin:12px 0}
+#headline:before{content:"";display:inline-block;border-radius:50%;background:#308060;width:11px;height:11px;margin:0 11px 4px 0}
+header[data-state=waiting] #headline:before,header[data-state=error] #headline:before{background:#b97b38}
+header[data-state=setup] #headline:before{display:none}
+section{margin:10px 0;padding:18px}
+#receipt{margin:0 0 10px}
+#view,#back{margin:12px 0}
+#view{background:transparent}
+#status:empty,#error:empty,#warn:empty{display:none}
+#status{margin:0 0 8px}
+#status:not(:empty),#warn:not(:empty){padding:6px 0}
+#extras{padding:0 6px}
+#more,#config,#info{border-top:1px solid #dce6df;margin:0;padding:4px 0}
+#details{background:#f5f6f0;padding:0 12px;border-radius:12px}
+#details small{white-space:pre-line;padding-bottom:12px}
+#error{color:#973e27}
+summary{min-height:44px;color:#4c696d}
+#more small,#config small,#consent small{margin:8px 0}
+#privacy{margin:12px 0 0}
+#exitHelp{margin-top:8px}
+body{overflow-wrap:anywhere}
+dialog{width:min(90%,390px);padding:22px;color:inherit;border:1px solid #d8e2db;border-radius:24px;background:#fffefa}
+dialog::backdrop{background:#18373566}
+dialog p{white-space:pre-line}
 </style>
 <main>
-<header><small>FLOAT　/　双机接续　·　测试版</small>
-<h1>换一台手机继续</h1>
-<p>自动保存时仍可在原机聊。换手机时再点「在这台继续」。</p>
-<small>请等生成完成，关闭其余 Float 窗口。第一次配对前，两台都应已有同一份基础备份。</small></header>
+<header id="hero" data-state="setup"><small>FLOAT　 /　保存与换机</small>
+<h1 id="headline">连接两台手机</h1>
+<div id="intro">首次配对前，请先在两台手机上导入同一份基础备份。</div>
+</header>
 <section id="setup" hidden>
 <h2>第一次连接</h2>
 <button class="primary" id="start">这是原手机，生成配对码</button>
@@ -40,44 +67,54 @@ details{margin:10px 0}#warn{color:#91451b}#back{background:transparent;border:0}
 <button id="join">验证并配对</button></details>
 <small>配对码只在两台自己的手机间传递。请勿发送给他人或截图。这里无需填写任何 API 或 Supabase 密钥。</small>
 </section>
+
 <section id="paired" hidden>
-<button id="view" hidden>‹ 返回只读桌面</button><h2 id="label">本机已设置</h2>
-<details id="config"><summary>首次设置 · 公开指纹与配对</summary>
+<div id="controls" hidden>
+<div id="receipt" hidden role="status"></div>
+<button id="auto" role="switch" aria-checked="false">自动保存</button>
+<small id="hint"></small>
+<details id="consent" hidden><summary>开启前请确认</summary>
+<p>空闲时会自动保存。直接关掉 Float 可能来不及保存。换机前可以先点「立即保存进度」。</p>
+<p>本站 Netlify 会保留一份加密进度，含聊天、剧情、角色、记忆、朋友圈、部分插件和关联新媒体。会用到流量与存储，接管后尝试清除。请另存完整备份。</p>
+<small>重新打开或切回 Float 时需联网核对。关闭自动保存会撤回本机在站点上保存的进度。</small>
+<button id="enable" class="primary">同意并开启自动保存</button></details>
+<button id="saveNow" class="primary" hidden>立即保存进度</button>
+<small id="saveHelp"></small>
+</div>
+<output id="status" aria-live="polite"></output>
+<output id="error" role="alert"></output>
+<small id="warn"></small>
+<details id="details" hidden><summary id="detailLabel">保存详情</summary><small id="counts"></small></details>
+<small id="exitHelp" hidden>先退出另一台的 Float。若还有新消息，请先在那台保存一次。</small>
+<button id="take" class="primary" hidden>在这台继续</button>
+<button id="go" class="primary" hidden>确认</button>
+<button id="recall" class="primary" hidden>取消交接，留在本机</button>
+<button id="check" hidden>刷新进度</button>
+<small id="privacy" hidden>接续进度加密保存在本站 Netlify，不能代替完整备份。</small>
+</section>
+<button id="back" hidden>返回 Float</button>
+<button id="view" hidden>‹ 返回只读桌面</button>
+<div id="extras">
+<details id="more" hidden><summary>更多选项</summary>
+<div id="directWrap" hidden>
+<small>仅在无法使用普通保存时，才需要直接交接。发出后，本机会变成只读。</small>
+<button id="direct">准备直接交接</button></div>
+<button id="remove" hidden>撤回本站上的手动保存</button>
+<div id="escape" hidden><details><summary>应急选项 · 单独使用本机</summary>
+<small>仅在网络故障或需要抢救本机记录时使用。请先退出另一台手机上的 Float，单独继续可能导致进度不同或后台重复调用。</small>
+<button id="local">我知道了，单独使用本机</button></details></div>
+</details>
+<details id="config" hidden><summary>配对信息</summary>
 <small>只将下面的公开指纹登记到 Netlify 环境变量 FLOAT_LINK_SHA256，重新部署后可用。请勿填入配对码。</small>
 <code id="finger"></code><button id="copy">复制公开指纹</button>
 <button id="secret">复制私密配对码</button>
 <small>只用 LocalSend 传到另一台自己的手机。拿到配对码的人可以读取接续包。</small></details>
-<div class="mode">
-<button id="auto" role="switch" aria-checked="false">自动保存进度 · 关</button>
-<small id="hint">每台各自开启。首次手动接续完成后可用。</small>
-<details id="consent" hidden><summary>开启前请确认</summary>
-<p>空闲时自动保存到本站，原手机仍可继续用。切到后台会尝试补存，直接关掉应用可能来不及。请看保存时间，最新内容很重要时先手动交接。</p>
-<p>本站 Netlify 会保留一份加密的接续进度，含聊天、剧情、角色、记忆、朋友圈、部分插件和关联新媒体。会用到流量与存储，接管后尝试清除。它不能代替完整备份。</p>
-<p>开启后，重新打开或切回 Float 需要联网核对进度。另一台须点「在这台继续」才接管。随时可以改回手动。</p>
-<button id="enable" class="primary">同意并在本机开启</button></details>
-</div>
-<div id="receipt" hidden role="status"></div>
-<button id="saveNow" class="primary" hidden>立即保存进度</button>
-<small id="saveHelp" hidden>只保存，仍在这台聊。请留在本页直到显示保存时间。</small>
-<button class="primary" id="check">检查进度</button>
-<output id="status" aria-live="polite"></output>
-<small id="warn"></small>
-<label id="safety" hidden style="margin-top:12px"><input id="closed" type="checkbox" style="display:inline;width:18px;min-height:0;height:18px;vertical-align:middle"> 已退出另一台 Float，确认使用上述时间的进度</label>
-<button id="take" class="primary" hidden>在这台继续</button>
-
-<button id="recall" hidden>取回未接收的进度，继续用本机</button>
-<button id="go" class="primary" hidden>确认</button>
-</section>
-<output id="error" role="alert" style="color:#973e27"></output>
-<details><summary>哪些内容会接续？</summary>
+<details id="info"><summary>保存范围与完整备份</summary>
 <small>接续时传输聊天、剧情、角色、记忆、朋友圈、部分插件记录和关联的新增媒体。首次发送会核对完整文字记录，旧缓存媒体沿用原备份。之后仅传有变化的记录。单项媒体或插件数据超过 12 MB 会跳过，较大的批次会限制媒体和插件数据量。插件保存的内容可能含私密信息。</small>
-<p></p><small>手动确认或开启自动保存后把加密包传到本站 Netlify，可能占用流量和存储。接收成功后尝试移除中转分片。两端各自保留冲突项，不传播删除。不传 API 配置、离线推送配置或桌面主题。请保留原备份。</small>
+<p></p><small>手动确认或开启自动保存后把加密包传到本站 Netlify，可能占用流量和存储。接收成功后尝试移除中转分片。两端各自保留冲突项，不传播删除。不传 API 配置、离线推送配置或桌面主题。请保留原备份。要备份全部模块，请到「数据管理」导出文件，按需勾选图片。</small>
 </details>
-<button id="back">返回 Float</button>
-<section id="escape" hidden><h2>这台手机正在等待</h2>
-<small>本机记录保留着。点击「检查进度」可查看另一台已保存的版本。</small>
-<details><summary>应急选项 · 单独使用本机</summary>
-<small>仅在网络故障或需要抢救本机记录时使用。请先退出另一台手机上的 Float，单独继续可能导致进度不同或后台重复调用。</small>
-<button id="local">我知道了，单独使用本机</button></details></section>
-</main>
-<script type="module" src="/float-ui.mjs?v=51"></script></html>
+
+</div></main>
+<dialog id="question" aria-labelledby="prompt"><p id="prompt"></p>
+<button class="primary" id="yes"></button><button id="no" autofocus>取消</button></dialog>
+<script type="module" src="/float-ui.mjs?v=60"></script></html>
