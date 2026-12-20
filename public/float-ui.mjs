@@ -1,5 +1,5 @@
-import {createPair,channel,checkpoint,prepare,handoff,accept,parked,inspect,recall,clearSaved} from "./float-engine.mjs?v=41";
-import {readState,save} from "./float-db.mjs?v=41";
+import {createPair,channel,checkpoint,prepare,handoff,accept,parked,inspect,recall,clearSaved} from "./float-engine.mjs?v=42";
+import {readState,save} from "./float-db.mjs?v=42";
 
 const el=id=>document.getElementById(id);
 let pair,link,preview,busy=false;
@@ -7,12 +7,43 @@ const pref="float.link.save.v3";
 const enabled=()=>localStorage.getItem(pref)==="1";
 const waiting=()=>localStorage.getItem(parked)==="1";
 function skippedInfo(total,reasons){
-  if(!total)return "";
-  const lines=[];
-  for(const [k,name] of Object.entries({absent:"本机未找到的媒体",large:"单项过大",limit:"超出本次大小限制",filtered:"格式或隐私过滤"})){
-    if(Number.isSafeInteger(reasons?.[k]) && reasons[k]>0)lines.push(name+" "+reasons[k]+" 项");
+  if(!Number.isSafeInteger(total)||total<=0)return "";
+  const groups={chat:"聊天消息",chats:"聊天会话",story:"剧情消息",stories:"剧情会话",storyGroups:"剧情分组",
+    contacts:"联系人",characters:"角色设置",memories:"记忆",memorySettings:"记忆设置",posts:"朋友圈动态",
+    comments:"朋友圈评论",plugin:"插件数据",image:"图片",video:"视频",audio:"音频",media:"媒体（类型未知）"};
+  const labels={absent:"原机未找到",large:"单项过大",limit:"超出本次容量",format:"格式不符",privacy:"含敏感字段",filtered:"格式或隐私过滤"};
+  const count=k=>Number.isSafeInteger(reasons?.[k]) && reasons[k]>0 ? reasons[k] : 0;
+  const rows=[], tips=new Set();
+  let sum=0, messages=0, settings=false;
+  for(const [group,name] of Object.entries(groups)){
+    for(const reason of ["absent","large","limit","format","privacy"]){
+      const n=count("skip."+group+"."+reason);
+      if(!n)continue;
+      const media=["image","audio","video","media"].includes(group);
+      const why=reason==="large"&&media?"超过 12 MB":labels[reason];
+      rows.push(name+" · "+why+" × "+n);
+      sum+=n;
+      if(["chat","chats","story","stories","storyGroups"].includes(group))messages+=n;
+      if(["characters","memorySettings","memories","plugin","contacts"].includes(group))settings=true;
+      if(reason==="privacy")tips.add("含敏感字段的整项会留在原机，压缩也会跳过。");
+      if(reason==="large" && media && group!=="media")tips.add("大文件可另存压缩副本，单独传到另一台。接续不会自动压缩或替换原件。");
+      if(reason==="limit")tips.add("本次容量已满，请另存完整备份。");
+      if(reason==="absent")tips.add("请回到原机检查相关附件能否打开。");
+      if(reason==="format" || (reason==="large"&&!media))tips.add("建议在原机另存完整备份，保留原记录。");
+    }
   }
-  return "有跳过项 · 共 "+total+" 项"+(lines.length?"\n"+lines.join("，"):"")+"。本次保存不会删除原机内容。";
+  if(sum!==total){
+    const old=["absent","large","limit","filtered"].filter(count).map(k=>labels[k]+" "+count(k)+" 项");
+    return ["共跳过 "+total+" 项，缺少分类明细",...old,"请在原机再保存一次，查看新的分类。"].join("\n");
+  }
+  const summary=messages?"聊天或剧情有 "+messages+" 项未带上，请先核对原机。":"跳过项中没有聊天或剧情消息。";
+  const links=[];
+  if(count("chatMedia"))links.push("聊天引用 "+count("chatMedia")+" 项");
+  if(count("storyMedia"))links.push("剧情引用 "+count("storyMedia")+" 项");
+  if(links.length)rows.push("未带上的附件中，"+links.join("，")+"。另一台可能无法打开这些附件。");
+  if(settings)
+    tips.add("相关设置或数据可能与原机不同。");
+  return [summary,"",...rows,"",...tips,"接续不会删除原机内容。"].join("\n");
 }
 
 // Manual checkpoints need the same resume-time ownership check as automatic ones.
@@ -24,10 +55,11 @@ function unguard(){
   localStorage.removeItem(manual);
   localStorage.removeItem(guard);
 }
-function details(info){
+function details(total=0,reasons){
+  const info=skippedInfo(total,reasons);
   el("details").hidden=!info;
   el("counts").textContent=info;
-  el("detailLabel").textContent="部分内容未包含 · 查看详情";
+  el("detailLabel").textContent=info ? "有 "+total+" 项未带上 · 查看详情" : "保存详情";
 }
 function mode(){
   const standby=waiting(), first=!pair?.seq, owner=!!pair && !standby && !first;
@@ -81,7 +113,8 @@ function mode(){
   const receipt=el("receipt");
   let reasons;
   try{reasons=JSON.parse(localStorage.getItem("float.link.counts.v4")||"null");}catch{}
-  details(at?skippedInfo(Number(localStorage.getItem("float.link.omit.v3")),reasons):"");
+  const total=Number(localStorage.getItem("float.link.omit.v3"));
+  details(at?total:0,reasons);
   receipt.hidden=false;
   receipt.dataset.kind=failed?"warn":at?"ok":"pending";
   receipt.textContent=(at?"上次保存成功 · "+stamp(at):"还没有本机的保存时间")+
@@ -123,7 +156,7 @@ async function run(fn){
   }
   catch(e){
     el("error").onclick=()=>location.reload();
-    el("paired").hidden=false;el("warn").textContent="";details("");progress("");preview=null;el("go").hidden=true;el("recall").hidden=true;resetTake();
+    el("paired").hidden=false;el("warn").textContent="";details();progress("");preview=null;el("go").hidden=true;el("recall").hidden=true;resetTake();
     el("error").textContent=e.name==="OperationError"?"加密包验证失败，保留原数据。":
       e instanceof TypeError||e.name==="TimeoutError"?"连接未完成，联网后请重新检查进度。":
       e.name==="QuotaExceededError"?"空间不足。请保留原机和备份，腾出空间后重新检查。":
@@ -209,7 +242,7 @@ async function transfer(){
   const plan=preview;
   const current=await readState();
   if(!current||current.seq!==pair.seq||current.device!==pair.device)throw new Error("本机进度已变化，请重新检查。");
-  preview=null;el("go").hidden=true;details("");el("warn").textContent="";
+  preview=null;el("go").hidden=true;details();el("warn").textContent="";
   if(plan.mode==="send"){
     // Only fresh direct offers with no existing snapshot use the rollback path.
     const reversible=!!(pair.seq && !plan.head?.snap);
@@ -229,7 +262,7 @@ function resetTake(){
 async function check(action="peek"){
   const previously=offer;
   resetTake();
-  preview=null;el("go").hidden=true;el("recall").hidden=true;el("warn").textContent="";details("");
+  preview=null;el("go").hidden=true;el("recall").hidden=true;el("warn").textContent="";details();
   el("more").open=false;
   progress("正在检查…");
   pair=await readState();
@@ -240,7 +273,7 @@ async function check(action="peek"){
   if(s.snapshot && action!=="take"){
     localStorage.setItem(parked,"1");offer=s;
     progress("另一台保存于 "+stamp(s.head.at));
-    details(skippedInfo(s.head.omitted,s.head.reasons));
+    details(s.head.omitted,s.head.reasons);
     el("exitHelp").hidden=false;el("take").hidden=false;return;
   }
   if(s.mode==="wait"){
@@ -260,12 +293,12 @@ async function check(action="peek"){
   const send=preview.mode==="send";
   if(send){
     progress("将加密发送 "+preview.changes.length+" 条记录到本站 Netlify。请先等回复生成完成，并关闭其他 Float 窗口。");
-    details(skippedInfo(preview.missing+preview.skipped,preview.reasons));
+    details(preview.missing+preview.skipped,preview.reasons);
     el("warn").textContent=preview.deletions?"另一台会保留本机缺少的 "+preview.deletions+" 条旧记录。":"";
   }else{
     progress("另一台已交接 · "+stamp(s.head.at)+(preview.writes.length?"\n将写入 "+preview.writes.length+" 条记录。":"\n记录无需更新，确认后就能在本机聊。"));
     el("warn").textContent=preview.conflicts.length?"有 "+preview.conflicts.length+" 条差异，双方各自保留。\n"+summary(preview.conflicts):"";
-    details(skippedInfo(s.head.omitted,s.head.reasons));
+    details(s.head.omitted,s.head.reasons);
   }
   el("go").textContent=send?"确认交接，本机变只读":preview.conflicts.length?"保留双方差异，在这台继续":"在这台继续";
   el("go").hidden=false;
