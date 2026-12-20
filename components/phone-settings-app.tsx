@@ -134,8 +134,12 @@ function armTypingProbe() {
     };
     let framesObserver: PerformanceObserver | undefined;
     let maxRender = 0, maxScript = 0, maxLayout = 0, scriptLabel = "";
+    let editStart = -1, slowestEdit = 0, paired = 0, maxLength = 0;
     const countEdit = (event: Event) => {
-        if (event.type === "beforeinput") before++;
+        if (event.type === "beforeinput") {
+            before++;
+            editStart = event.defaultPrevented ? -1 : performance.now();
+        }
         else if (event.type === "compositionstart") starts++;
         else if (event.type === "compositionend") ends++;
     };
@@ -174,6 +178,14 @@ function armTypingProbe() {
     function input(event: Event) {
         if (event.target !== field) return;
         const now = performance.now();
+        // Some browsers do much of their editor work before firing input.
+        // Pair events in the same field only. Never inspect data or the value.
+        if (editStart >= 0 && now - editStart < 1000) {
+            slowestEdit = Math.max(slowestEdit, now - editStart);
+            paired++;
+        }
+        editStart = -1;
+        if (field) maxLength = Math.max(maxLength, field.textLength);
         const age = now - event.timeStamp;
         if (age >= 0 && age < 60000) maxQueue = Math.max(maxQueue, age);
         if (pending < 0) pending = now;
@@ -245,7 +257,7 @@ function armTypingProbe() {
         if (!field) return;
         cancelAnimationFrame(frame);
         elapsed += performance.now() - started;
-        pending = -1;
+        pending = editStart = -1;
         document.removeEventListener("input", input, true);
         for (const name of ["beforeinput", "compositionstart", "compositionend"]) field?.removeEventListener(name, countEdit);
         field?.removeEventListener("blur", blurred);
@@ -272,6 +284,7 @@ function armTypingProbe() {
         publishTypingReport([
             kind + " · " + mode + " · " + size + " · " + (elapsed/1000).toFixed(1) + "秒 · " + segments + "段" + (finished ? "" : "（暂停中）"),
             "编辑前 " + before + "，输入 " + events + "，选词开始/结束 " + starts + "/" + ends,
+            "输入框峰值（含拼音） " + maxLength + " 字符，编辑前后事件间隔最长 " + (paired ? ms(slowestEdit) : "无样本"),
             "最长排队 " + ms(maxQueue),
             ...(gotFrames ? ["慢帧中渲染阶段最长 " + ms(maxRender) + "，强制布局最长 " + ms(maxLayout),
                 maxScript ? "最慢" + scriptLabel + " · " + ms(maxScript) : "慢帧中无可识别脚本"] : ["设备未提供慢帧来源"]),
@@ -309,7 +322,8 @@ function TypingDiagnostics() {
             style.textContent = [".chat-input-bar", ".story-composer"].map(bar =>
                 ".phone-shell " + bar + ":focus-within, .phone-shell " + bar + ":focus-within::before, .phone-shell " + bar + ":focus-within::after { -webkit-backdrop-filter:none!important;backdrop-filter:none!important;box-shadow:none!important }" +
                 ".phone-shell " + bar + ":focus-within { background:var(--c-page-body-bg,#fff)!important }" +
-                ".phone-shell " + bar + ":focus-within textarea { transition:none!important;box-shadow:none!important }"
+                ".phone-shell " + bar + ":focus-within :is(.chat-composer-entry,.chat-input-actions > button,.story-send-btn,.story-composer-plus,textarea) { -webkit-backdrop-filter:none!important;backdrop-filter:none!important;transition:none!important;box-shadow:none!important }" +
+                ".phone-shell " + bar + ":focus-within textarea { font-family:system-ui,sans-serif!important;text-shadow:none!important;will-change:transform; }"
             ).join("\n");
             document.head.appendChild(style);
         }
@@ -318,7 +332,7 @@ function TypingDiagnostics() {
     const action: CSSProperties = { minHeight: 40, borderRadius: 12, padding: "8px 14px", border: "1px solid currentColor", color: "inherit", background: "transparent", font: "inherit" };
     return <section style={{padding: 16, borderRadius: 18, background: "var(--c-card)", color: "var(--c-text)", fontSize: 14, lineHeight: 1.6}}>
         <strong>打字流畅度</strong>
-        <div style={{margin: "6px 0 10px"}}>轻量模式在打字时简化输入栏特效，刷新后恢复。诊断只在本机统计耗时、尺寸、事件次数和脚本位置，不读取文字，不上传。</div>
+        <div style={{margin: "6px 0 10px"}}>轻量模式在输入时用系统字体，减少输入栏特效。关闭或刷新后恢复。测量只在本机统计耗时、尺寸、字符数、事件次数和脚本位置，不读取文字，不上传。</div>
         <div style={{display:"flex",flexWrap:"wrap",gap:8}}>
             <button type="button" style={action} aria-pressed={light} disabled={!!stopTypingProbe} onClick={toggleLight}>{light ? "关闭轻量模式" : "开启轻量模式"}</button>
             <button type="button" style={action} onClick={() => stopTypingProbe ? stopTypingProbe() : armTypingProbe()}>{stopTypingProbe ? "结束测量" : "测一下卡顿"}</button>
