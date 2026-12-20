@@ -43,10 +43,21 @@ async function compress(input,unpack=false){
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 export async function inspect(pair,link) {
-  const {head,rev}=await link.head();
+  let {head,rev}=await link.head();
   if(!head){
     if(pair.seq||!pair.first)throw new Error("尚无接续包，请先从原手机发出。");
     return {mode:"send",head,rev};
+  }
+  // Fence off a timed-out publish before resuming the previous owner.
+  if(pair.pending && head.stage==="ready" && head.to===pair.device && head.seq===pair.seq){
+    rev=await link.commit(head,rev);
+    delete pair.pending;delete pair.undo;await save(pair);
+  }
+  // Recovery after a successful recall with a lost response. The previous head is immutable.
+  if(pair.undo && head.stage==="ready" && head.to===pair.device && head.id===pair.undo.previous.id &&
+     head.seq===pair.undo.previous.seq && (pair.seq===head.seq || pair.seq===head.seq+1)){
+    pair.seq=head.seq;pair.index=pair.undo.index;
+    delete pair.pending;delete pair.undo;await save(pair);
   }
   // Recover if the publish acknowledgement was lost and the peer already sent back.
   if(pair.pending && head.to===pair.device && head.previous===pair.pending.id && head.seq===pair.seq+2) {
@@ -66,8 +77,8 @@ export async function inspect(pair,link) {
   if(!["offer","receiving"].includes(head.stage))throw new Error("当前接续状态不匹配。");
   return {mode:"receive",head,rev};
 }
-export async function prepare(pair,link,progress) {
-  const state=await inspect(pair,link);
+export async function prepare(pair,link,progress,checked) {
+  const state=checked || await inspect(pair,link);
   if(state.mode==="wait")return state;
   if(state.mode==="send")return {...state,...await scan(pair.index,progress)};
   const h=state.head, buffers=[];
@@ -81,12 +92,18 @@ export async function prepare(pair,link,progress) {
   progress("核对两台手机的差异…");
   return {...state,...await plan(changes,pair.index)};
 }
-export async function handoff(pair,link,state,progress) {
+export async function handoff(pair,link,state,progress,auto=false) {
   if(state.mode!=="send")throw new Error("请先检查接续状态。");
+  if(auto && (!pair.seq || state.head?.stage!=="ready" || state.head.to!==pair.device))throw new Error("请先完成一次手动接续。");
   const content=await compress(enc.encode(JSON.stringify(state.changes)));
   const step=1000000, parts=Math.ceil(content.length/step);
   const head={id:random(16),previous:state.head?.id,from:pair.device,to:state.head?.from||null,stage:"offer",seq:pair.seq+1,parts,at:Date.now()};
   localStorage.setItem(parked,"1");
+  if(auto){
+    head.auto=true;
+    pair.undo={id:head.id,previous:state.head,index:pair.index};
+  }else delete pair.undo;
+  head.omitted=(state.missing||0)+(state.skipped||0);
   pair.pending={id:head.id,index:state.index};await save(pair);
   let sent=0;
   try{
@@ -110,9 +127,22 @@ export async function accept(pair,link,state,progress) {
   const rev=await link.commit(claimed,state.rev);
   progress("正在保存到本机…");
   await apply(state,claimed.id);
+  delete pair.undo;
   pair.index=state.index;pair.seq=claimed.seq;
   await save(pair);
   await link.commit({...claimed,stage:"ready"},rev);
   localStorage.removeItem(parked);
   await Promise.allSettled(Array.from({length:claimed.parts},(_,i)=>link.release(claimed.id+"-"+i)));
+}
+
+// Either the receiver claims the offer or the sender recalls it. Both require the same revision.
+export async function recall(pair,link){
+  const {head,rev}=await link.head();
+  if(!pair.undo || !head?.auto || head.stage!=="offer" || head.from!==pair.device || head.id!==pair.undo.id)
+    throw new Error("另一台可能已接收，请重新检查进度。");
+  await link.commit(pair.undo.previous,rev);
+  pair.seq=pair.undo.previous.seq;pair.index=pair.undo.index;
+  delete pair.undo;delete pair.pending;await save(pair);
+  localStorage.removeItem(parked);
+  await Promise.allSettled(Array.from({length:head.parts},(_,i)=>link.release(head.id+"-"+i)));
 }
