@@ -69,10 +69,11 @@ export const keyOf = (group,id)=>JSON.stringify([group,id]);
 export async function scan(base,progress=()=>{},pending=k=>localStorage.getItem(k)!==null) {
   const changes=[], index={...base}, seen=new Set(), refs=new Set();
   let skipped=0, size=0;
+  const reasons={absent:0,large:0,limit:0,filtered:0};
   const first=Object.keys(base).length===0;
   async function collect(group,id,row) {
-    if(!safeRow(group,id,row)){skipped++;return;}
-    if(group==="extras"&&row.value.length>12000000){skipped++;return;}
+    if(!safeRow(group,id,row)){reasons.filtered++;skipped++;return;}
+    if(group==="extras"&&row.value.length>12000000){reasons.large++;skipped++;return;}
     const key=keyOf(group,id);
     seen.add(key);
     const value=cleanJson(row);
@@ -80,7 +81,7 @@ export async function scan(base,progress=()=>{},pending=k=>localStorage.getItem(
     const digest=await hash(value);
     if(base[key]===digest)return;
     size+=value.length;
-    if(group==="extras"&&size>49000000){size-=value.length;skipped++;return;}
+    if(group==="extras"&&size>49000000){size-=value.length;reasons.limit++;skipped++;return;}
     if(size>64000000)throw new Error("本次变化超过手机接续页的处理范围，已暂停。请保留原机。");
     changes.push([group,id,base[key]??null,value]);
     index[key]=digest;
@@ -105,18 +106,19 @@ export async function scan(base,progress=()=>{},pending=k=>localStorage.getItem(
   let old=0, missing=0;
   for(const id of [...refs].sort().reverse()){
     const key=keyOf("media",id);
-    if(!available.has(id)){missing++;continue;}
+    if(!available.has(id)){reasons.absent++;missing++;continue;}
     seen.add(key);
     if(base[key])continue;
     const row=await read("media","get",id);
-    if(!row?.blob || row.blob.size>12000000){missing++;continue;}
+    if(!row?.blob){reasons.absent++;missing++;continue;}
+    if(row.blob.size>12000000){reasons.large++;missing++;continue;}
     if(first && row.createdAt < Date.now()-86400000){index[key]="migrated";old++;continue;}
-    if (size + row.blob.size*1.36 > 54000000){missing++;continue;}
+    if (size + row.blob.size*1.36 > 54000000){reasons.limit++;missing++;continue;}
     progress("整理新增媒体 · "+changes.length);
     await collect("media",id,{...row,blob:b64(new Uint8Array(await row.blob.arrayBuffer()))});
   }
   const deletions=Object.keys(base).filter(k=>!seen.has(k)&&JSON.parse(k)[0]!=="media").length;
-  return {changes,index,skipped,old,missing,deletions};
+  return {changes,index,skipped,old,missing,deletions,reasons};
 }
 export async function plan(changes,base) {
   const index={...base}, writes=[], conflicts=[], seen=new Set();
