@@ -151,6 +151,7 @@ import { WeixinSyncToast } from "@/components/weixin-sync-toast";
 import { sendBrowserNotification } from "@/lib/browser-notification";
 import type { ChatSharePayload } from "@/lib/chat-share";
 import { completePendingMcpOAuthCallback } from "@/lib/tool-executor";
+import { FloatAuto } from "./float-auto";
 import { LayoutGrid, LoaderCircle, RefreshCw } from "lucide-react";
 import { loadChatScope, sessionMatchesChatScope } from "@/lib/chat-scope-storage";
 
@@ -4316,6 +4317,8 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
 
   return (
     <>
+      <FloatAuto app={activeApp} eligible={!!activeApp && (activeApp === "chat" || activeApp === "story" || !!customAppIdFromIconId(activeApp))}
+        blocked={!!(showMiniChat || incomingCall || editMode || openFolderId || customAppBackgroundRuns.length || customAppBackgroundToolRuns.length)} />
       <ReversePhoneAutomation />
       <section
         className="phone-shell-wrap"
