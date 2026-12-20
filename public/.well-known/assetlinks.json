@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.lyro.floatphone",
+      "sha256_cert_fingerprints": [
+        "7C:5C:10:47:FB:F2:80:59:7D:04:41:F2:94:40:9B:53:CB:64:E2:5C:C3:A4:6D:69:8C:B4:E8:89:70:DD:A5:27"
+      ]
+    }
+  }
+]
