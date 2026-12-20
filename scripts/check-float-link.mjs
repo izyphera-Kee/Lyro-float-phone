@@ -72,6 +72,9 @@ const first=await prepare(a,network,done);
 assert(!JSON.stringify(first.changes).includes("DO-NOT-TRANSFER"));
 assert(!JSON.stringify(first.changes).includes("ai_phone_api_configs"));
 assert.equal(first.mode,"send");
+assert.equal(first.reasons["skip.plugin.privacy"],1);
+assert.equal(first.reasons.filtered,1);
+assert(!JSON.stringify(first.reasons).includes("test/auth"));
 offline=true;
 await assert.rejects(handoff(a,network,first,done),/offline/);
 assert.equal(store.size,0);
@@ -83,6 +86,7 @@ await assert.rejects((await channel(createPair().secret,send)).head(),/配对/);
 console.log("PASS offline retry, encrypted relay, wrong token rejected, private settings omitted");
 select(B);
 const incoming=await prepare(b,network,done);
+assert.deepEqual(incoming.head.reasons,first.reasons);
 assert.equal(incoming.conflicts.length,1);
 assert.equal((await messages()).length,2);
 interrupt=true;
@@ -177,3 +181,22 @@ assert.equal(store.size,1);
 select(A);
 assert.equal((await inspect(a,network)).mode,"wait");
 console.log("PASS saved progress, unchanged reuse, failed replacement, stale claim, bidirectional takeover and disable");
+
+// Mixed omissions must retain old totals without transferring any skipped values or IDs.
+select(B);
+await write("ref","media-store://demo-large media-store://demo-missing");
+await access(story,"messages",{id:"with-audio",rawContent:"media-store://demo-large"});
+await access(media,"entries",{id:"demo-large",blob:new Blob([new Uint8Array(12000001)],{type:"audio/mpeg"}),createdAt:Date.now()});
+await access(kv,"entries",{key:"ai_phone_custom_app_data_v1:demo-private",value:'{"token":"ignore"}'});
+await access(kv,"entries",{key:"ai_phone_story_groups_v1",value:[]});
+const details=await checkpoint(b2,network,()=>false);
+assert.equal(details.omitted,4);
+assert.deepEqual(details.reasons,{absent:1,large:1,limit:0,filtered:2,
+  "skip.audio.large":1,"skip.media.absent":1,"skip.plugin.privacy":1,"skip.storyGroups.format":1,
+  chatMedia:2,storyMedia:1});
+select(A);
+const report=await inspect(a,network);
+assert(report.snapshot);
+assert.deepEqual(report.head.reasons,details.reasons);
+assert(!JSON.stringify(report.head).includes("demo-"));
+console.log("PASS categorized omissions, shared attachments, private fields, legacy totals and receiver preview");
