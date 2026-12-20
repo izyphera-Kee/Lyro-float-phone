@@ -801,24 +801,35 @@ export function compareChatMessages(a: ChatMessage, b: ChatMessage): number {
     return a.id.localeCompare(b.id);
 }
 
-let indexedMessages: ChatMessage[] | undefined;
-let indexedMessageCount = -1;
-const messagePositionsBySession = new Map<string, number[]>();
+// Index positions only. Replaced arrays (including removed images) can be collected.
+// Appending a message extends this index instead of rescanning every conversation.
+type MessageIndex = { count: number; positions: Map<string, number[]>; previews: Map<string, number> };
+const messageIndexes = new WeakMap<ChatMessage[], MessageIndex>();
+
+function messageIndex(messages: ChatMessage[]): MessageIndex {
+    let index = messageIndexes.get(messages);
+    if (!index || index.count > messages.length) {
+        index = { count: 0, positions: new Map(), previews: new Map() };
+        messageIndexes.set(messages, index);
+    }
+    for (let i = index.count; i < messages.length; i++) {
+        const msg = messages[i];
+        const positions = index.positions.get(msg.sessionId);
+        if (positions) positions.push(i);
+        else index.positions.set(msg.sessionId, [i]);
+        if (!isSessionPreviewCandidate(msg)) continue;
+        const last = index.previews.get(msg.sessionId);
+        if (last === undefined || compareChatMessages(messages[last], msg) < 0) {
+            index.previews.set(msg.sessionId, i);
+        }
+    }
+    index.count = messages.length;
+    return index;
+}
 
 function getSortedSessionMessages(sessionId: string): ChatMessage[] {
     const messages = _loadAllMessages();
-    // 缓存位置而非消息对象：编辑/撤回替换原对象时仍会读到最新内容。
-    if (indexedMessages !== messages || indexedMessageCount !== messages.length) {
-        messagePositionsBySession.clear();
-        messages.forEach((message, index) => {
-            const positions = messagePositionsBySession.get(message.sessionId) || [];
-            positions.push(index);
-            messagePositionsBySession.set(message.sessionId, positions);
-        });
-        indexedMessages = messages;
-        indexedMessageCount = messages.length;
-    }
-    return (messagePositionsBySession.get(sessionId) || []).map(index => messages[index]).sort(compareChatMessages);
+    return (messageIndex(messages).positions.get(sessionId) || []).map(i => messages[i]).sort(compareChatMessages);
 }
 
 function getNextMessageOrder(sessionId: string): number {
@@ -895,14 +906,8 @@ export function reindexSessionMessageOrdersByTime(sessionId: string): void {
 }
 
 export function getLastVisibleSessionMessage(sessionId: string): ChatMessage | null {
-    // 热路径只需要“最后一条”，不应先 filter + sort 分配整份会话消息。
-    // 单次线性扫描也能兼容旧数据缺失 order、同时间戳等排序规则。
-    let last: ChatMessage | null = null;
-    for (const msg of _messagesCache) {
-        if (msg.sessionId !== sessionId || !isSessionPreviewCandidate(msg)) continue;
-        if (!last || compareChatMessages(last, msg) < 0) last = msg;
-    }
-    return last;
+    const i = messageIndex(_messagesCache).previews.get(sessionId);
+    return i === undefined ? null : _messagesCache[i];
 }
 
 // ── Storage Keys (settings & follow-up stay in localStorage) ──
@@ -1156,6 +1161,11 @@ function normalizeLegacyTextToolHistory(messages: ChatMessage[]): {
     items: ChatMessage[];
     changedMessages: ChatMessage[];
 } {
+    // Most databases have no legacy tool rows. Skip the copy, map and sort in that case.
+    if (!messages.some(m => (m.mediaType === "tool_result" && !m.nativeToolResult && (m.role === "user" || m.role === "assistant"))
+        || (m.role === "assistant" && m.mediaType === "tool_notice" && m.rawResponseText && m.responseBatchId))) {
+        return { items: messages, changedMessages: [] };
+    }
     const byId = new Map(messages.map(message => [message.id, message]));
     const changed = new Map<string, ChatMessage>();
     const added: ChatMessage[] = [];
@@ -2017,6 +2027,7 @@ export function deleteChatMessagesByIds(sessionId: string, messageIds: string[])
 export function editChatMessage(messageId: string, newContent: string) {
     const msgIdx = _messagesCache.findIndex(m => m.id === messageId);
     if (msgIdx !== -1) {
+        messageIndexes.delete(_messagesCache);
         _messagesCache[msgIdx] = { ..._messagesCache[msgIdx], content: newContent };
         dbPutMessage(_messagesCache[msgIdx]);
 
@@ -2035,6 +2046,7 @@ export function editChatMessage(messageId: string, newContent: string) {
 export function retractChatMessage(messageId: string) {
     const msgIdx = _messagesCache.findIndex(m => m.id === messageId);
     if (msgIdx !== -1) {
+        messageIndexes.delete(_messagesCache);
         _messagesCache[msgIdx] = { ..._messagesCache[msgIdx], isRetracted: true };
         dbPutMessage(_messagesCache[msgIdx]);
 
@@ -2227,6 +2239,7 @@ export function clearFollowUpSchedule(sessionId: string): void {
 export function updateMessageMediaStatus(messageId: string, newStatus: "pending" | "opened" | "received" | "declined") {
     const idx = _messagesCache.findIndex(m => m.id === messageId);
     if (idx !== -1) {
+        messageIndexes.delete(_messagesCache);
         _messagesCache[idx] = { ..._messagesCache[idx], mediaData: { ..._messagesCache[idx].mediaData, status: newStatus } };
         dbPutMessage(_messagesCache[idx]);
     }
@@ -2236,6 +2249,7 @@ export function updateMessageMediaStatus(messageId: string, newStatus: "pending"
 export function updateMessageMediaData(messageId: string, data: ChatMessage["mediaData"]) {
     const idx = _messagesCache.findIndex(m => m.id === messageId);
     if (idx !== -1) {
+        messageIndexes.delete(_messagesCache);
         _messagesCache[idx] = { ..._messagesCache[idx], mediaData: data };
         dbPutMessage(_messagesCache[idx]);
     }
@@ -2244,6 +2258,7 @@ export function updateMessageMediaData(messageId: string, data: ChatMessage["med
 export function updateMessageMediaUrl(messageId: string, mediaUrl: string) {
     const idx = _messagesCache.findIndex(m => m.id === messageId);
     if (idx !== -1) {
+        messageIndexes.delete(_messagesCache);
         _messagesCache[idx] = { ..._messagesCache[idx], mediaUrl };
         dbPutMessage(_messagesCache[idx]);
     }
@@ -2266,6 +2281,7 @@ export async function persistMessageVoiceAudio(
             mediaUrl,
             mediaData: { ..._messagesCache[idx].mediaData, synthesizedFromText },
         };
+        messageIndexes.delete(_messagesCache);
         _messagesCache[idx] = next;
         dbPutMessage(next);
         return;
@@ -2291,6 +2307,7 @@ export function updateChatMessage(
     const idx = _messagesCache.findIndex(m => m.id === messageId);
     if (idx === -1) return null;
 
+    messageIndexes.delete(_messagesCache);
     _messagesCache[idx] = { ..._messagesCache[idx], ...patch };
     const updated = _messagesCache[idx];
     dbPutMessage(updated);
@@ -2403,6 +2420,7 @@ export function replaceMessageWithParts(
     const baseOrder = getStableMessageOrder(original) ?? getNextMessageOrder(original.sessionId);
 
     // Remove original
+    messageIndexes.delete(_messagesCache);
     _messagesCache.splice(idx, 1);
     dbDeleteMessage(originalId);
 
@@ -2433,6 +2451,7 @@ export function replaceMessageWithParts(
             senderCharacterId: original.senderCharacterId,
             senderName: original.senderName,
         };
+        messageIndexes.delete(_messagesCache);
         _messagesCache.splice(idx + i, 0, newMsg);
         dbPutMessage(newMsg);
         newMsgs.push(newMsg);
@@ -2527,6 +2546,7 @@ export function replaceResponseBatchWithParts(
         : undefined;
     const newMessages = toolCallMessage ? [...visibleMessages, toolCallMessage] : visibleMessages;
 
+    messageIndexes.delete(_messagesCache);
     _messagesCache.splice(insertIdx, 0, ...newMessages);
     dbPutMessages(newMessages);
     reindexSessionMessageOrders(sessionId);
@@ -2626,6 +2646,7 @@ export function replaceGroupResponseRound(
         senderName: msg.senderName,
     }));
 
+    messageIndexes.delete(_messagesCache);
     _messagesCache.splice(insertIdx, 0, ...newMessages);
     dbPutMessages(newMessages);
     reindexSessionMessageOrders(sessionId);
