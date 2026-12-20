@@ -151,9 +151,11 @@ function Reader(){
     return ()=>{current=false;};
   },[feed,offset,key,options]);
   if(feed<0)return <div className="desk">
-    <small>FLOAT　 / 　本机记录</small>
+    <small style={{display:"inline-flex",alignItems:"center",gap:7,fontSize:13,fontWeight:600,color:"#834514",background:"#fff0da",padding:"6px 12px",borderRadius:24}}>
+      <i aria-hidden style={{width:7,height:7,borderRadius:"50%",background:"#cc7022"}}/>只读模式 · 本机暂时不能聊天
+    </small>
     <h1>只读桌面</h1>
-    <p>另一台手机正在使用 Float。这里可以翻看本机已有的内容，不会发送消息或生成回复。</p>
+    <p>可以翻看本机已有的记录。想在这台发消息或续写剧情，请先接续进度。</p>
     <div className="tiles">{feeds.map(([title,,,path],i)=>
       <button key={title} onClick={()=>open(i)}><span><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round"><path d={path}/></svg></span>{title}</button>)}</div>
     <div className="handoff"><h2>想在这台继续聊？</h2><p>先核对另一台的保存时间。查看进度时，仍可在另一台聊天。</p>

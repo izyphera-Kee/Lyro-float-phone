@@ -18,6 +18,8 @@ function mode(){
   el("auto").textContent="自动保存进度 · "+(enabled()?"开":"关");
   el("auto").setAttribute("aria-checked",String(enabled()));
   const at=Number(localStorage.getItem("float.link.at.v3"));
+  // Display hint only. Never use this flag for access or for starting uploads.
+  if(pair?.seq && !waiting() && !enabled()){try{localStorage.setItem("float.link.manualHint.v5","1");}catch{}}
   const standby=waiting(), active=enabled() && !standby && !!pair?.seq;
   el("hint").textContent=standby ? "这台在等接续。开关会在接管后生效。查看本机记录不会换手机。" :
     enabled()?"回到 Float 后，空闲时会自动保存。下面也可以单独保存一次。":"本机使用手动接续。两台手机可分别设置。";
@@ -82,7 +84,7 @@ async function show(){
 function act(id,fn){el(id).onclick=()=>run(fn);}
 el("back").onclick=home;
 el("view").onclick=()=>location.replace("/?review=local");
-el("local").onclick=()=>{localStorage.removeItem(pref);localStorage.removeItem("float.link.guard.v3");localStorage.removeItem(parked);home();};
+el("local").onclick=()=>{localStorage.removeItem("float.link.manualHint.v5");localStorage.removeItem(pref);localStorage.removeItem("float.link.guard.v3");localStorage.removeItem(parked);home();};
 act("start",async()=>{
   pair=createPair();await save(pair);await show();
   progress("先登记公开指纹，然后检查进度。只生成配对码不会上传记录。");

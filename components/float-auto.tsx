@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { isChatHandoffBusy } from "./chat/chat-room";
 import { isStoryHandoffBusy } from "./story/story-app-base";
 import { isFollowUpHandoffBusy } from "@/lib/follow-up-service";
@@ -29,43 +29,88 @@ function note(value:string){
   }catch{}
 }
 
+type Badge = { text:string; color:string; retry?:boolean };
+function receiptTime(at:number){
+  const date=new Date(at);
+  const two=(n:number)=>String(n).padStart(2,"0");
+  const day=date.toDateString()===new Date().toDateString()?"":(date.getMonth()+1)+"/"+date.getDate()+" ";
+  return day+two(date.getHours())+":"+two(date.getMinutes());
+}
+
 // Debounce in the foreground. No database work, network calls or React renders per keystroke.
 export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boolean;blocked:boolean}){
-  const [notice,setNotice]=useState("");
+  const [badge,setBadge]=useState<Badge|null>(null);
+  const retry=useRef<(()=>void)|null>(null);
   const active=useRef({app,eligible,blocked});
   useEffect(()=>{
     active.current={app,eligible,blocked};
     document.dispatchEvent(new Event("float-view-change"));
   },[app,eligible,blocked]);
   useEffect(()=>{
-    if(!enabled() || !navigator.locks?.request)return;
+    if(!enabled()){
+      try{
+        if(localStorage.getItem("float.link.manualHint.v5")==="1" && !localStorage.getItem("float.link.parked.v1"))
+          setBadge({text:"本机可聊 · 手动接续",color:"#376269"});
+      }catch{}
+      return;
+    }
+    if(!navigator.locks?.request){
+      setBadge({text:"本机可聊 · 自动保存不可用",color:"#995400"});
+      return;
+    }
     let resolve!:()=>void;
     const live=new Promise<void>(r=>{resolve=r;});
     void navigator.locks.request("float-live-v2",{mode:"shared"},()=>live).catch(()=>{});
-    let timer=0,deadline=0,toast=0,last=0,dirty=true,disposed=false,running=false;
+    let timer=0,deadline=0,last=0,dirty=true,disposed=false,running=false;
     let job:Worker|undefined;
+    // Display only confirmed receipt metadata, never the pairing code or message content.
+    let saving=false, pendingView=false;
+    function refresh(){
+      if(disposed || active.current.app || active.current.blocked || document.hidden)return;
+      if(!enabled()){setBadge(null);return;}
+      const at=Number(localStorage.getItem("float.link.at.v3"));
+      const skipped=Number(localStorage.getItem("float.link.omit.v3"));
+      const failed=localStorage.getItem("float.link.error.v3")==="1";
+      const interrupted=!!localStorage.getItem("float.link.note.v4");
+      const lastSkip=skipped>0 ? " · 上次跳过 "+skipped+" 项" : "";
+      let next:Badge;
+      if(!navigator.onLine)next={text:"等联网后保存",color:"#915500"};
+      else if(saving)next={text:"正在保存",color:"#175ea1"};
+      else if(failed)next={text:"保存未确认 · 点此重试",color:"#ae3434",retry:true};
+      else if(!at || !Number.isFinite(at) || pendingView || interrupted)
+        next={text:"等待自动保存",color:"#915500"};
+      else next={text:"已保存 "+receiptTime(at),color:skipped?"#915500":"#16654c"};
+      next.text="当前主机 · "+next.text+(skipped>0 && next.text.startsWith("已保存")?" · 跳过 "+skipped+" 项":lastSkip);
+      setBadge(old=>old?.text===next.text?old:next);
+    }
     function schedule(ms=12000){
       clearTimeout(timer);
       if(!disposed && !document.hidden && dirty)timer=window.setTimeout(()=>void start(false),ms);
     }
-    function changed(){
+    function changed(event:Event){
+      // Don't render in response to typing or tapping. Publish when returning to the desktop.
+      if(event.type==="float-view-change"){
+        pendingView=true;
+        refresh();
+      }
       if(!dirty){dirty=true;job?.postMessage({cancel:true});}
       schedule();
     }
     function visible(){
       if(document.hidden){clearTimeout(timer);void start(true);}
-      else schedule();
+      else {refresh();schedule();}
     }
-    function message(value:string){
-      if(!document.hidden && !active.current.app){
-        setNotice(value);clearTimeout(toast);toast=window.setTimeout(()=>setNotice(""),4800);
-      }
-    }
+    function online(){refresh();changed(new Event("online"));}
+    retry.current=()=>{
+      if(running || disposed || active.current.app || active.current.blocked)return;
+      dirty=true;last=0;clearTimeout(timer);
+      void start(false);
+    };
     async function start(leaving:boolean){
       const {blocked,app,eligible}=active.current;
       if(running || !dirty || disposed || !enabled())return;
       const reason=blocked?"等待通话、桌面编辑或插件任务结束。":(app && !eligible && !leaving)?"回到 Float 桌面后再保存。":blockedBy(leaving);
-      if(reason){note(reason);schedule();return;}
+      if(reason){note(reason);refresh();schedule();return;}
       if(!leaving && Date.now()-last<45000){schedule(45000-(Date.now()-last));return;}
       running=true;
       let reasonIfFailed="自动保存未确认，请点「立即保存进度」核对。";
@@ -79,7 +124,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
           if(active.current.blocked || blockedBy(leaving))return;
           note("上次尝试保存时还未完成。请留在桌面稍候，或点「立即保存进度」。");
           const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
-          dirty=false;
+          dirty=false;saving=true;refresh();
           const w=new Worker("/float-idle.mjs?v=41",{type:"module"});job=w;
           type Result={away?:boolean;failed?:boolean;reason?:string;retry?:boolean;at?:number;omitted?:number;reasons?:Record<string,number>};
           const result=await new Promise<Result>(done=>{
@@ -98,28 +143,47 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
           localStorage.setItem("float.link.omit.v3",String(result.omitted||0));
           localStorage.setItem("float.link.counts.v4",JSON.stringify(result.reasons||{}));
           localStorage.removeItem("float.link.error.v3");
-          if(!dirty)message("已保存接续进度"+(result.omitted?" · 部分内容跳过":""));
+          pendingView=dirty;
         });
       }catch{
         dirty=true;last=Date.now();note(reasonIfFailed);
         try{localStorage.setItem("float.link.error.v3","1");}catch{}
-        message("本次保存未确认，联网后重试");
+
       }finally{
-        clearTimeout(deadline);job?.terminate();job=undefined;running=false;schedule();
+        clearTimeout(deadline);job?.terminate();job=undefined;running=false;saving=false;refresh();schedule();
       }
     }
     const events=["input","keydown","pointerdown","wheel","float-view-change"];
     events.forEach(e=>document.addEventListener(e,changed,true));
     document.addEventListener("visibilitychange",visible);
-    window.addEventListener("online",changed);
+    window.addEventListener("online",online);
+    window.addEventListener("offline",refresh);
+    refresh();
     schedule();
     return ()=>{
-      disposed=true;resolve();clearTimeout(timer);clearTimeout(toast);job?.terminate();clearTimeout(deadline);
+      disposed=true;resolve();clearTimeout(timer);retry.current=null;job?.terminate();clearTimeout(deadline);
       events.forEach(e=>document.removeEventListener(e,changed,true));
       document.removeEventListener("visibilitychange",visible);
-      window.removeEventListener("online",changed);
+      window.removeEventListener("online",online);
+      window.removeEventListener("offline",refresh);
     };
   },[]);
-  if(!notice || app || blocked)return null;
-  return <div role="status" style={{position:"fixed",pointerEvents:"none",top:"calc(env(safe-area-inset-top) + 36px)",left:"50%",transform:"translateX(-50%)",zIndex:9999,background:"#285459",color:"white",padding:"10px 16px",borderRadius:25,fontSize:14,whiteSpace:"nowrap"}}>{notice}</div>;
+  if(!badge || app || blocked)return null;
+  const content=<>
+    <i aria-hidden style={{flex:"none",width:7,height:7,borderRadius:"50%",background:"currentColor"}}/>
+    {badge.text}
+  </>;
+  const style:CSSProperties={
+    display:"inline-flex",alignItems:"center",justifyContent:"center",gap:7,
+    color:badge.color,background:"rgba(255,255,251,0.96)",border:"1px solid rgba(36,75,70,0.12)",
+    boxShadow:"0 2px 10px #17383714",padding:"5px 12px",borderRadius:24,font:"600 12px/1.4 system-ui, sans-serif",
+    fontVariantNumeric:"tabular-nums",maxWidth:"100%",overflowWrap:"anywhere"
+  };
+  return <div role="status" aria-atomic="true" data-float-status=""
+    style={{position:"fixed",pointerEvents:"none",top:"max(34px, calc(env(safe-area-inset-top, 0px) + 6px))",
+      left:"50%",transform:"translateX(-50%)",zIndex:40,width:"max-content",maxWidth:"calc(100vw - 20px)",textAlign:"center"}}>
+    {badge.retry
+      ? <button type="button" style={{...style,pointerEvents:"auto",minHeight:44}} onClick={()=>retry.current?.()}>{content}</button>
+      : <span style={style}>{content}</span>}
+  </div>;
 }
