@@ -71,6 +71,7 @@ export type StoryGenerationOptions = {
   };
   /** 仅本次重试生效的隐藏额外要求，不写入剧情消息。 */
   retryInstruction?: string;
+  onProgress?: (status: string) => void;
   onDelta?: (text: string) => void;
   signal?: AbortSignal;
 };
@@ -293,14 +294,18 @@ export async function generateStoryCompletion(
   const userIdentity = sourceSession?.facingIdentity !== undefined ? sourceSession.facingIdentity : resolveUserIdentity(characterId, "story");
   const macroEngine = new MacroEngine(character.name, userIdentity?.name ?? "用户");
   let rawOutput: string;
+  const onRequestStart = () => options?.onProgress?.("等待接口回复");
   if (options?.globalSettings?.streamingEnabled) {
     let receivedDelta = false;
     let receivedReasoning = false;
     try {
       const streamed = await sendLLMStreamRequest(apiConfig, preset, llmMessages, regexes, {
         characterName: character.name,
-      }, { skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal }, {
-        onReasoningDelta: () => { receivedReasoning = true; },
+      }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal }, {
+        onReasoningDelta: () => {
+          if (!receivedReasoning && !receivedDelta) options.onProgress?.("已收到推理，等待正文");
+          receivedReasoning = true;
+        },
         onDelta: (text) => {
           receivedDelta = true;
           options.onDelta?.(text);
@@ -313,13 +318,13 @@ export async function generateStoryCompletion(
       if (receivedDelta || receivedReasoning || options.signal?.aborted || !shouldFallbackFromStreamError(error)) throw error;
       rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, {
         characterName: character.name,
-      }, { skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
+      }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
     }
   } else {
     // 关闭逐字显示时仍优先使用流式传输，在后台收齐全文后一次性展示，避免 iOS 长请求超时。
     rawOutput = await sendLLMRequestPreferStream(apiConfig, preset, llmMessages, regexes, {
       characterName: character.name,
-    }, { skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
+    }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
   }
 
   const parsed = parseStoryResponse(stripStoryIllustrationBlock(rawOutput), regexes, {

@@ -38,7 +38,7 @@ export async function retrieveMemoriesForPrompt(
 
     // Strategy 2: vector recall enabled + embedding API configured → vector search, fill by relevance
     const embeddingApiConfig = config.vectorRecallEnabled ? resolveAuxiliaryApiConfig("embeddingApiConfigId") : null;
-    if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig)) {
+    if (embeddingApiConfig && resolveEmbeddingModel(embeddingApiConfig) && longTermEntries.some(entry => entry.embedding?.length)) {
         const queryEmbedding = await generateEmbedding(currentContext, embeddingApiConfig);
         if (queryEmbedding) {
             const withEmbeddings = longTermEntries.filter(m => m.embedding && m.embedding.length > 0);

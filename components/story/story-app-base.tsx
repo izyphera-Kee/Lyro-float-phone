@@ -380,7 +380,6 @@ type StoryComposerAppendRequest = {
   sessionId: string;
 };
 
-const STORY_GENERATION_STATUS = ["整理场景", "续写剧情", "打磨对白", "写入故事"];
 const STORY_INITIAL_LOAD = 10;
 const STORY_LOAD_MORE_COUNT = 10;
 
@@ -388,20 +387,13 @@ function StoryGeneratingIndicator({
   characterName,
   avatar,
   appearancePrefs,
+  status,
 }: {
   appearancePrefs: StoryAppearancePrefs;
   characterName: string;
   avatar?: string;
+  status: string;
 }) {
-  const [statusIndex, setStatusIndex] = useState(0);
-  const status = STORY_GENERATION_STATUS[statusIndex % STORY_GENERATION_STATUS.length];
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setStatusIndex((index) => (index + 1) % STORY_GENERATION_STATUS.length);
-    }, 1400);
-    return () => window.clearInterval(timer);
-  }, []);
 
   return (
     <article className="story-row" data-role="assistant" {...storyMessageAppearanceAttributes(appearancePrefs, "assistant")}>
@@ -912,7 +904,14 @@ export function StoryApp({ onClose }: StoryAppProps) {
     [messages],
   );
 
+  const [progressBySession, setProgressBySession] = useState<Record<string, string>>({});
   const markGenerating = useCallback((sessionId: string, on: boolean) => {
+    setProgressBySession(prev => {
+      const next = { ...prev };
+      if (on) next[sessionId] = "准备剧情资料";
+      else delete next[sessionId];
+      return next;
+    });
     setGeneratingSessionIds((prev) => {
       if (on === prev.has(sessionId)) return prev;
       const next = new Set(prev);
@@ -1830,6 +1829,9 @@ export function StoryApp({ onClose }: StoryAppProps) {
           startedAt: currentSession?.createdAt,
           openingRecentMemory: currentSession?.openingRecentMemory,
         },
+        onProgress: status => {
+          if (isCurrentGeneration()) setProgressBySession(prev => ({ ...prev, [sessionId]: status }));
+        },
         onDelta: storyGlobalSettings.streamingEnabled ? (delta) => { if (isCurrentGeneration()) appendStoryStreamDelta(sessionId, delta); } : undefined,
         signal: generationRun.controller.signal,
       });
@@ -1926,6 +1928,9 @@ export function StoryApp({ onClose }: StoryAppProps) {
         inheritRecentMemory: session.inheritRecentMemory ?? true,
         startedAt: session.createdAt,
         openingRecentMemory: session.openingRecentMemory,
+      },
+      onProgress: status => {
+        if (isCurrentGeneration()) setProgressBySession(prev => ({ ...prev, [sessionId]: status }));
       },
       onDelta: storyGlobalSettings.streamingEnabled ? (delta) => { if (isCurrentGeneration()) appendStoryStreamDelta(sessionId, delta); } : undefined,
       signal: generationRun.controller.signal,
@@ -2395,6 +2400,9 @@ export function StoryApp({ onClose }: StoryAppProps) {
           openingRecentMemory: currentSession?.openingRecentMemory,
         },
         retryInstruction,
+        onProgress: status => {
+          if (isCurrentGeneration()) setProgressBySession(prev => ({ ...prev, [sessionId]: status }));
+        },
         onDelta: storyGlobalSettings.streamingEnabled ? (delta) => { if (isCurrentGeneration()) appendStoryStreamDelta(sessionId, delta); } : undefined,
         signal: generationRun.controller.signal,
       });
@@ -2808,6 +2816,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
             ) : null}
             {isGenerating && !activeStreamingText ? (
               <StoryGeneratingIndicator
+                status={progressBySession[activeSessionId] || "准备剧情资料"}
                 appearancePrefs={uiPrefs}
                 characterName={storyDisplayName}
                 avatar={storyAvatar || undefined}
