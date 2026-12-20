@@ -41,8 +41,8 @@ jobs:
               plistlib.dump(info,f)
           PY
           plutil -lint "$APP/Info.plist"
-          xcrun lipo -verify_arch arm64 "$APP/Float"
-          xcrun vtool -show-build "$APP/Float" | grep 'platform IOS'
+          xcrun lipo "$APP/Float" -verify_arch arm64
+          xcrun vtool -show-build "$APP/Float" | grep -Ei 'platform +ios$'
           codesign --force --sign - --timestamp=none "$APP"
           codesign --verify --strict "$APP"
           zip -qry Float-Lyro-iPhone.ipa Payload
