@@ -374,18 +374,16 @@ export function getCharacterWorldGroup(characterId: string): CharacterWorldGroup
     return loadCharacterWorldGroups().find(group => group.memberIds.includes(characterId)) ?? null;
 }
 
-export function areCharactersInSameWorld(firstCharacterId: string, secondCharacterId: string): boolean {
+function sameGroup(firstCharacterId: string, secondCharacterId: string, groupOf: typeof getCharacterWorldGroupId): boolean {
     if (!firstCharacterId || !secondCharacterId) return false;
     if (firstCharacterId === secondCharacterId) return true;
-    const firstGroupId = getCharacterWorldGroupId(firstCharacterId);
-    const secondGroupId = getCharacterWorldGroupId(secondCharacterId);
+    const firstGroupId = groupOf(firstCharacterId);
+    const secondGroupId = groupOf(secondCharacterId);
     return Boolean(firstGroupId && secondGroupId && firstGroupId === secondGroupId);
 }
 
-export function canCharacterSeeMomentPost(post: MomentPost, viewerCharacterId: string): boolean {
-    if (post.authorType === "user") return post.visibility.includes(viewerCharacterId);
-    if (post.authorId === viewerCharacterId) return true;
-    return post.visibility.includes(viewerCharacterId) && areCharactersInSameWorld(post.authorId, viewerCharacterId);
+export function areCharactersInSameWorld(firstCharacterId: string, secondCharacterId: string): boolean {
+    return sameGroup(firstCharacterId, secondCharacterId, getCharacterWorldGroupId);
 }
 
 export function isMomentRealCharacterAllowedForViewer(viewerCharacterId: string, targetCharacterId: string): boolean {
@@ -402,38 +400,70 @@ export function isMomentRealCharacterAllowedForPost(post: MomentPost, targetChar
     return post.visibility.includes(targetCharacterId);
 }
 
-export function isMomentCommentVisibleToCharacter(post: MomentPost, comment: MomentComment, viewerCharacterId: string): boolean {
-    if (!canCharacterSeeMomentPost(post, viewerCharacterId)) return false;
-
-    if (comment.replyToAuthorType === "character" && comment.replyToAuthorId) {
-        return areCharactersInSameWorld(viewerCharacterId, comment.replyToAuthorId);
+// Keep one visibility policy for direct reads and synchronous timeline scans.
+function momentVisibility(sameWorld: typeof areCharactersInSameWorld) {
+    function canCharacterSeeMomentPost(post: MomentPost, viewerCharacterId: string): boolean {
+        if (post.authorType === "user") return post.visibility.includes(viewerCharacterId);
+        if (post.authorId === viewerCharacterId) return true;
+        return post.visibility.includes(viewerCharacterId) && sameWorld(post.authorId, viewerCharacterId);
     }
 
-    if (comment.authorType === "user") return true;
+    function isMomentCommentVisibleToCharacter(post: MomentPost, comment: MomentComment, viewerCharacterId: string): boolean {
+        if (!canCharacterSeeMomentPost(post, viewerCharacterId)) return false;
 
-    if (comment.authorType === "character" && !areCharactersInSameWorld(viewerCharacterId, comment.authorId)) {
-        return false;
-    }
+        if (comment.replyToAuthorType === "character" && comment.replyToAuthorId) {
+            return sameWorld(viewerCharacterId, comment.replyToAuthorId);
+        }
 
-    if (comment.authorType === "npc" && post.authorType === "character" && !areCharactersInSameWorld(viewerCharacterId, post.authorId)) {
-        return false;
-    }
+        if (comment.authorType === "user") return true;
 
-    return true;
-}
+        if (comment.authorType === "character" && !sameWorld(viewerCharacterId, comment.authorId)) {
+            return false;
+        }
 
-export function getVisibleMomentCommentsForCharacter(post: MomentPost, viewerCharacterId: string, comments: MomentComment[]): MomentComment[] {
-    return comments.filter(comment => isMomentCommentVisibleToCharacter(post, comment, viewerCharacterId));
-}
+        if (comment.authorType === "npc" && post.authorType === "character" && !sameWorld(viewerCharacterId, post.authorId)) {
+            return false;
+        }
 
-export function getVisibleMomentLikesForCharacter(post: MomentPost, viewerCharacterId: string, likes: MomentLike[]): MomentLike[] {
-    if (!canCharacterSeeMomentPost(post, viewerCharacterId)) return [];
-    return likes.filter(like => {
-        if (like.authorType === "user") return true;
-        if (like.authorType === "character") return areCharactersInSameWorld(viewerCharacterId, like.authorId);
-        if (post.authorType === "character") return areCharactersInSameWorld(viewerCharacterId, post.authorId);
         return true;
-    });
+    }
+
+    function getVisibleMomentCommentsForCharacter(post: MomentPost, viewerCharacterId: string, comments: MomentComment[]): MomentComment[] {
+        return comments.filter(comment => isMomentCommentVisibleToCharacter(post, comment, viewerCharacterId));
+    }
+
+    function getVisibleMomentLikesForCharacter(post: MomentPost, viewerCharacterId: string, likes: MomentLike[]): MomentLike[] {
+        if (!canCharacterSeeMomentPost(post, viewerCharacterId)) return [];
+        return likes.filter(like => {
+            if (like.authorType === "user") return true;
+            if (like.authorType === "character") return sameWorld(viewerCharacterId, like.authorId);
+            if (post.authorType === "character") return sameWorld(viewerCharacterId, post.authorId);
+            return true;
+        });
+    }
+
+    return { canCharacterSeeMomentPost, isMomentCommentVisibleToCharacter,
+        getVisibleMomentCommentsForCharacter, getVisibleMomentLikesForCharacter };
+}
+
+export const { canCharacterSeeMomentPost, isMomentCommentVisibleToCharacter,
+    getVisibleMomentCommentsForCharacter, getVisibleMomentLikesForCharacter } = momentVisibility(areCharactersInSameWorld);
+
+// One synchronous slice only. Never carry group membership over a yield.
+export function createMomentVisibilityBatch() {
+    let membership: Map<string, string> | undefined;
+    function groupOf(id: string) {
+        if (!membership) {
+            membership = new Map();
+            for (const group of loadCharacterWorldGroups()) {
+                for (const member of group.memberIds) {
+                    if (!membership.has(member)) membership.set(member, group.id);
+                }
+            }
+        }
+        return membership.get(id) ?? null;
+    }
+    return momentVisibility((a, b) => sameGroup(a, b, groupOf));
 }
 
 export function formatCharacterRelationsForPrompt(characterId: string): string {

@@ -8,7 +8,7 @@ import { facingEffectiveSettings, facingTurnText, loadFacingMeetings, loadFacing
 
 import { getSystemInstructionPromptContent, isReadingDiscussMessage, isSystemInstructionMessage, loadChatSessions, loadChatMessages, type ChatMessage } from "./chat-storage";
 import { buildGroupAdminBracketText } from "./group-admin";
-import { loadMomentPosts, loadMomentComments } from "./moments-storage";
+import { loadMomentPosts, loadAllMomentComments } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
 import { resolveUserIdentity } from "./settings-storage";
 import { resolveChatAccountUserIdentity } from "./chat-scope-storage";
@@ -34,11 +34,7 @@ import { loadChatOfflineProjectionEntries } from "./chat-offline-storage";
 import { loadCheckPhoneProjectionEntries } from "./checkphone-storage";
 import { formatShoppingPaymentRequestHistory } from "./shopping-payment-request";
 import { loadCustomAppTimelineEntries } from "./custom-app-storage";
-import {
-    canCharacterSeeMomentPost,
-    getVisibleMomentCommentsForCharacter,
-    getVisibleMomentLikesForCharacter,
-} from "./character-world-storage";
+import { createMomentVisibilityBatch } from "./character-world-storage";
 import {
     formatPromptEventLabel,
     formatPromptTimestamp,
@@ -435,9 +431,36 @@ function* assembleNativeTimeline(
     // ── Moments posts & comments (grouped by post) ──
     // Each post + its comments become ONE timeline entry.
     const posts = loadMomentPosts();
+    // Comment storage replaces its array on edits. Index once per version,
+    // sort only the current post's own copy, and never retain it after this scan.
+    type Comments = ReturnType<typeof loadAllMomentComments>;
+    let indexed: Comments | undefined;
+    const byPost = new Map<string, Comments>();
+    const commentsFor = (id: string) => {
+        const current = loadAllMomentComments();
+        if (indexed !== current) {
+            byPost.clear();
+            for (const item of current) {
+                const group = byPost.get(item.postId);
+                if (group) group.push(item);
+                else byPost.set(item.postId, [item]);
+            }
+            indexed = current;
+        }
+        return (byPost.get(id) ?? []).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    };
+    let visibility = createMomentVisibilityBatch();
+    const sliceEnd = () => typeof document !== "undefined" &&
+        document.activeElement?.matches(".chat-input-textarea, .story-composer textarea")
+        ? performance.now() + 10 : Infinity;
+    let deadline = sliceEnd();
     for (const post of posts) {
-        if (++processedMessages % 100 === 0) yield;
-        if (!canCharacterSeeMomentPost(post, characterId)) continue;
+        if (++processedMessages % 100 === 0 || (deadline !== Infinity && performance.now() >= deadline)) {
+            yield;
+            visibility = createMomentVisibilityBatch();
+            deadline = sliceEnd();
+        }
+        if (!visibility.canCharacterSeeMomentPost(post, characterId)) continue;
         const isCharPost = post.authorId === characterId;
         const isUserPost = post.authorType === "user";
         if (
@@ -445,13 +468,13 @@ function* assembleNativeTimeline(
             && options?.chatAccountId !== undefined
             && (post.chatAccountId || null) !== options.chatAccountId
         ) continue;
-        const comments = getVisibleMomentCommentsForCharacter(post, characterId, loadMomentComments(post.id))
+        const comments = visibility.getVisibleMomentCommentsForCharacter(post, characterId, commentsFor(post.id))
             .filter(comment => (
                 comment.authorType !== "user"
                 || options?.chatAccountId === undefined
                 || (comment.chatAccountId || null) === options.chatAccountId
             ));
-        const likes = getVisibleMomentLikesForCharacter(post, characterId, post.likes)
+        const likes = visibility.getVisibleMomentLikesForCharacter(post, characterId, post.likes)
             .filter(like => (
                 like.authorType !== "user"
                 || options?.chatAccountId === undefined
