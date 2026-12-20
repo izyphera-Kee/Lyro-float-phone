@@ -1,0 +1,118 @@
+import {enc,hash,random,bytes,b64,apply,scan,plan,save} from "./float-db.mjs";
+const dec=new TextDecoder();
+export const parked="float.link.parked.v1";
+export function createPair(code) {
+  const secret=code===undefined?random(32):code.trim().replace(/^FLOAT1-/,"");
+  if(!/^[a-f0-9]{64}$/.test(secret))throw new Error("请粘贴原手机复制的完整配对码。");
+  return {secret,device:random(16),first:code===undefined,index:{},seq:0};
+}
+export async function channel(secret,send=fetch) {
+  const token=await hash("float/link/auth/1/"+secret);
+  const fingerprint=await hash(token);
+  const key=await crypto.subtle.importKey("raw",await crypto.subtle.digest("SHA-256",enc.encode("float/link/box/1/"+secret)),"AES-GCM",false,["encrypt","decrypt"]);
+  async function request(data) {
+    const r=await send("/.netlify/functions/float-link",{method:"POST",cache:"no-store",redirect:"error",credentials:"omit",
+      headers:{"Content-Type":"application/json",Authorization:"Bearer "+token},body:JSON.stringify(data),signal:AbortSignal.timeout(45000)});
+    if(r.status===503)throw new Error("站点还未启用接续。只需登记公开指纹。");
+    if(r.status===403)throw new Error("配对不匹配，请核对公开指纹。");
+    if(r.status===409)throw new Error("另一台刚更新了进度，请重新检查。");
+    if(!r.ok)throw new Error("接续服务暂时不可用，请稍后重试。");
+    return r.json();
+  }
+  async function write(part,data,rev=null) {
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const cipher=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:enc.encode(part)},key,data);
+    const joined=new Uint8Array(cipher.byteLength+12);
+    joined.set(iv);joined.set(new Uint8Array(cipher),12);
+    return (await request({op:"write",part,value:b64(joined),rev})).rev;
+  }
+  async function read(part) {
+    const {value,rev}=await request({op:"read",part});
+    if(value===null)return {data:null,rev};
+    const body=bytes(value);
+    const data=await crypto.subtle.decrypt({name:"AES-GCM",iv:body.subarray(0,12),additionalData:enc.encode(part)},key,body.subarray(12));
+    return {data:new Uint8Array(data),rev};
+  }
+  return {fingerprint,write,read,
+    head:async()=>{const {data,rev}=await read("head");return {head:data?JSON.parse(dec.decode(data)):null,rev};},
+    commit:(h,rev)=>write("head",enc.encode(JSON.stringify(h)),rev),
+    release:part=>request({op:"release",part})};
+}
+async function compress(input,unpack=false){
+  const stream=new Blob([input]).stream().pipeThrough(unpack?new DecompressionStream("gzip"):new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+export async function inspect(pair,link) {
+  const {head,rev}=await link.head();
+  if(!head){
+    if(pair.seq||!pair.first)throw new Error("尚无接续包，请先从原手机发出。");
+    return {mode:"send",head,rev};
+  }
+  // Recover if the publish acknowledgement was lost and the peer already sent back.
+  if(pair.pending && head.to===pair.device && head.previous===pair.pending.id && head.seq===pair.seq+2) {
+    pair.index=pair.pending.index;pair.seq++;delete pair.pending;await save(pair);
+  }
+  if(head.seq<pair.seq||head.seq>pair.seq+1)throw new Error("进度版本不连续，请保留两边的记录。");
+  if(head.from!==pair.device && head.to!==pair.device && (head.to||pair.first||pair.seq!==0))
+    throw new Error("已绑定其他设备，不能接管。");
+  if(pair.pending?.id===head.id && head.from===pair.device) {
+    pair.index=pair.pending.index;pair.seq=head.seq;delete pair.pending;await save(pair);
+  }
+  if(head.stage==="ready" && head.to===pair.device) {
+    if(pair.seq!==head.seq)throw new Error("请在原来的设备上继续。");
+    return {mode:"send",head,rev};
+  }
+  if(head.from===pair.device)return {mode:"wait",head,rev};
+  if(!["offer","receiving"].includes(head.stage))throw new Error("当前接续状态不匹配。");
+  return {mode:"receive",head,rev};
+}
+export async function prepare(pair,link,progress) {
+  const state=await inspect(pair,link);
+  if(state.mode==="wait")return state;
+  if(state.mode==="send")return {...state,...await scan(pair.index,progress)};
+  const h=state.head, buffers=[];
+  for(let i=0;i<h.parts;i++){
+    progress("正在接收加密包 "+(i+1)+" / "+h.parts);
+    const {data}=await link.read(h.id+"-"+i);
+    if(!data)throw new Error("分片尚未到达，请稍后重试。");
+    buffers.push(data);
+  }
+  const changes=JSON.parse(dec.decode(await compress(await new Blob(buffers).arrayBuffer(),true)));
+  progress("核对两台手机的差异…");
+  return {...state,...await plan(changes,pair.index)};
+}
+export async function handoff(pair,link,state,progress) {
+  if(state.mode!=="send")throw new Error("请先检查接续状态。");
+  const content=await compress(enc.encode(JSON.stringify(state.changes)));
+  const step=1000000, parts=Math.ceil(content.length/step);
+  const head={id:random(16),previous:state.head?.id,from:pair.device,to:state.head?.from||null,stage:"offer",seq:pair.seq+1,parts,at:Date.now()};
+  localStorage.setItem(parked,"1");
+  pair.pending={id:head.id,index:state.index};await save(pair);
+  let sent=0;
+  try{
+    for(;sent<parts;sent++){
+      progress("发送加密包 "+(sent+1)+" / "+parts);
+      await link.write(head.id+"-"+sent,content.subarray(sent*step,(sent+1)*step));
+    }
+  }catch(err){
+    await Promise.allSettled(Array.from({length:sent},(_,i)=>link.release(head.id+"-"+i)));
+    throw err;
+  }
+  // The offer becomes visible only after all chunks are durable.
+  await link.commit(head,state.rev);
+  pair.index=state.index;pair.seq=head.seq;delete pair.pending;
+  await save(pair);
+}
+export async function accept(pair,link,state,progress) {
+  if(state.mode!=="receive")throw new Error("请先核对接续包。");
+  localStorage.setItem(parked,"1");
+  const claimed={...state.head,to:pair.device,stage:"receiving",attempt:random(12)};
+  const rev=await link.commit(claimed,state.rev);
+  progress("正在保存到本机…");
+  await apply(state,claimed.id);
+  pair.index=state.index;pair.seq=claimed.seq;
+  await save(pair);
+  await link.commit({...claimed,stage:"ready"},rev);
+  localStorage.removeItem(parked);
+  await Promise.allSettled(Array.from({length:claimed.parts},(_,i)=>link.release(claimed.id+"-"+i)));
+}
