@@ -1,4 +1,5 @@
 "use client";
+import { registerTemporary } from "@/lib/float-temporary";
 
 import { useState, useEffect, useCallback, useRef, useMemo, memo } from "react";
 import { loadCustomStickers, resolveCustomStickerUrl } from "@/lib/custom-sticker-storage";
@@ -1631,6 +1632,10 @@ const STICKER_CACHE_MAX_ENTRIES = 128;
 const STICKER_CACHE_MAX_CHARS = 8 * 1024 * 1024;
 const _stickerUrlCache = new Map<string, string>();
 let stickerCacheChars = 0;
+registerTemporary("表情预览", {
+    count: () => _stickerUrlCache.size,
+    drop: () => { _stickerUrlCache.clear(); stickerCacheChars = 0; },
+});
 
 function getCachedStickerUrl(key: string): string | undefined {
     const url = _stickerUrlCache.get(key);
