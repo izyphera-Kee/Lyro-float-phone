@@ -6,7 +6,8 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { STICKER_PACKS } from "@/lib/sticker-data";
-import { loadStickerPacksForCharacters } from "@/lib/custom-sticker-storage";
+import { registerTemporary } from "@/lib/float-temporary";
+import { loadStickerPacksForCharacters, stickerSearchRevision } from "@/lib/custom-sticker-storage";
 import { getThemeAssetMap } from "@/lib/theme-storage";
 
 export type StickerSearchItem = {
@@ -33,6 +34,37 @@ type StickerSearchSuggestProps = {
 const DEBOUNCE_MS = 300;
 const MAX_RESULTS = 12;
 
+// Reuse only the last role/group's search metadata across IME remounts.
+// Never cache the typed query or resolved image bytes.
+type SearchEntry = { item: StickerSearchItem; lower: string };
+let recent: (ReturnType<typeof stickerSearchRevision> & { scope: string; entries: SearchEntry[] }) | undefined;
+registerTemporary("表情联想", {
+  count: () => recent ? 1 : 0,
+  drop: () => { recent = undefined; },
+});
+
+function stickerIndex(characterIds: string[]) {
+  const scope = JSON.stringify(characterIds);
+  const revision = stickerSearchRevision();
+  if (recent && recent.scope === scope && recent.packs === revision.packs
+      && recent.assignments === revision.assignments) return recent.entries;
+
+  const entries: SearchEntry[] = [];
+  const add = (item: StickerSearchItem) => entries.push({ item, lower: item.name.toLowerCase() });
+  for (const pack of loadStickerPacksForCharacters(characterIds)) {
+    for (const sticker of pack.stickers) {
+      add({ key: `custom:${pack.id}:${sticker.id}`, name: sticker.name, url: sticker.externalUrl, assetId: sticker.assetId });
+    }
+  }
+  for (const pack of STICKER_PACKS) {
+    for (const sticker of pack.stickers) {
+      add({ key: `builtin:${sticker.name}`, name: sticker.name, emoji: sticker.emoji });
+    }
+  }
+  recent = { ...revision, scope, entries };
+  return entries;
+}
+
 export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: StickerSearchSuggestProps) {
   // ── 防抖：输入停止 300ms 后再匹配 ──
   const [debouncedQuery, setDebouncedQuery] = useState("");
@@ -44,43 +76,16 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
   // ── 加载自定义贴纸（按会话角色绑定的包），解析出 name → url ──
   // Mounts can be short-lived during IME composition. Don't read the pack
   // store or build the index until the first settled query in this mount.
-  const ready = Boolean(debouncedQuery);
-  const customItems = useMemo<StickerSearchItem[]>(() => {
-      if (!ready) return [];
-      const packs = loadStickerPacksForCharacters(characterIds).filter((pack) => pack.stickers.length > 0);
-      const items: StickerSearchItem[] = [];
-      for (const pack of packs) {
-        for (const sticker of pack.stickers) {
-          items.push({ key: `custom:${pack.id}:${sticker.id}`, name: sticker.name, url: sticker.externalUrl, assetId: sticker.assetId });
-        }
-      }
-      return items;
-  }, [characterIds, ready]);
-
-  // ── 内置表情包（emoji 兜底） ──
-  const builtinItems = useMemo<StickerSearchItem[]>(
-    () =>
-      !ready ? [] : STICKER_PACKS.flatMap((pack) =>
-        pack.stickers.map((sticker) => ({ key: `builtin:${sticker.name}`, name: sticker.name, emoji: sticker.emoji })),
-      ),
-    [ready],
-  );
-
-  // ── 模糊匹配 + 排序（前缀优先，再包含；同名去重，自定义优先） ──
+  const ready = debouncedQuery !== "" && debouncedQuery === query.trim();
   const results = useMemo(() => {
+    if (!ready) return [];
     const q = debouncedQuery.toLowerCase();
-    if (!q) return [];
-    const rank = (name: string): number => {
-      const n = name.toLowerCase();
-      if (n === q) return 0;
-      if (n.startsWith(q)) return 1;
-      if (n.includes(q)) return 2;
-      return -1;
-    };
-    const scored = [...customItems, ...builtinItems]
-      .map((item) => ({ item, rank: rank(item.name) }))
-      .filter((entry) => entry.rank >= 0)
-      .sort((a, b) => a.rank - b.rank || a.item.name.length - b.item.name.length);
+    const scored: { item: StickerSearchItem; rank: number }[] = [];
+    for (const { item, lower } of stickerIndex(characterIds)) {
+      const index = lower.indexOf(q);
+      if (index >= 0) scored.push({ item, rank: lower === q ? 0 : index === 0 ? 1 : 2 });
+    }
+    scored.sort((a, b) => a.rank - b.rank || a.item.name.length - b.item.name.length);
     const seen = new Set<string>();
     const out: StickerSearchItem[] = [];
     for (const { item } of scored) {
@@ -90,7 +95,7 @@ export function StickerSearchSuggest({ query, characterIds, onSend, onClose }: S
       if (out.length >= MAX_RESULTS) break;
     }
     return out;
-  }, [debouncedQuery, builtinItems, customItems]);
+  }, [ready, debouncedQuery, characterIds]);
 
   // Only resolve the at-most-12 matches, never decode a whole sticker collection
   // while the user is composing text. Ignore results from an older query.
