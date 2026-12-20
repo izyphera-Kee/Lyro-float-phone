@@ -66,7 +66,7 @@ function cleanJson(obj) {
   });
 }
 export const keyOf = (group,id)=>JSON.stringify([group,id]);
-export async function scan(base,progress=()=>{}) {
+export async function scan(base,progress=()=>{},pending=k=>localStorage.getItem(k)!==null) {
   const changes=[], index={...base}, seen=new Set(), refs=new Set();
   let skipped=0, size=0;
   const first=Object.keys(base).length===0;
@@ -90,7 +90,7 @@ export async function scan(base,progress=()=>{}) {
     progress("正在核对本机记录 · "+seen.size);
     if(group==="extras"){
       for(const id of (await read(group,"getAllKeys")).filter(kvAllowed)) {
-        if(localStorage.getItem(id)!==null)throw new Error("有未写入的本机内容，请回到 Float 重开后再试。");
+        if(pending(id))throw new Error("有未写入的本机内容，请回到 Float 重开后再试。");
         await collect(group,id,await read(group,"get",id));
       }
     }else{

@@ -26,7 +26,7 @@ details{margin:10px 0}#warn{color:#91451b}#back{background:transparent;border:0}
 <main>
 <header><small>FLOAT　/　双机接续　·　测试版</small>
 <h1>换一台手机继续</h1>
-<p>先在一台聊，进度交给另一台后再换手机。</p>
+<p>自动保存时仍可在原机聊。换手机时再点「在这台继续」。</p>
 <small>请等生成完成，关闭其余 Float 窗口。第一次配对前，两台都应已有同一份基础备份。</small></header>
 <section id="setup" hidden>
 <h2>第一次连接</h2>
@@ -44,17 +44,19 @@ details{margin:10px 0}#warn{color:#91451b}#back{background:transparent;border:0}
 <button id="secret">复制私密配对码</button>
 <small>只用 LocalSend 传到另一台自己的手机。拿到配对码的人可以读取接续包。</small></details>
 <div class="mode">
-<button id="auto" role="switch" aria-checked="false">自动接续 · 关</button>
+<button id="auto" role="switch" aria-checked="false">自动保存进度 · 关</button>
 <small id="hint">每台各自开启。首次手动接续完成后可用。</small>
 <details id="consent" hidden><summary>开启前请确认</summary>
-<p>退出聊天、剧情或自定义应用，回到 Float 桌面静置 15 秒后会自动发送。倒数时可取消。请等回复完成，保持亮屏直到显示已发出。</p>
-<p>本站 Netlify 会暂存加密的聊天、剧情、角色、记忆、朋友圈、部分插件记录和关联的新媒体，使用流量和存储。接收成功后尝试清除。范围和限制见下方说明。</p>
-<p>等待中的手机打开接续页时会自动检查，无冲突时自动接收。有差异会停下等你确认。关闭开关可恢复手动，已发出的包仍可接收。</p>
+<p>空闲时自动保存到本站，原手机仍可继续用。切到后台会尝试补存，直接关掉应用可能来不及。请看保存时间，最新内容很重要时先手动交接。</p>
+<p>本站 Netlify 会保留一份加密的接续进度，含聊天、剧情、角色、记忆、朋友圈、部分插件和关联新媒体。会用到流量与存储，接管后尝试清除。它不能代替完整备份。</p>
+<p>开启后，重新打开或切回 Float 需要联网核对进度。另一台须点「在这台继续」才接管。随时可以改回手动。</p>
 <button id="enable" class="primary">同意并在本机开启</button></details>
 </div>
 <button class="primary" id="check">检查进度</button>
 <output id="status" aria-live="polite"></output>
 <small id="warn"></small>
+<label id="safety" hidden style="margin-top:12px"><input id="closed" type="checkbox" style="display:inline;width:18px;min-height:0;height:18px;vertical-align:middle"> 已退出另一台 Float，确认使用上述时间的进度</label>
+<button id="take" class="primary" hidden>在这台继续</button>
 <button id="view" hidden>仅查看本机记录</button>
 <button id="recall" hidden>取回未接收的进度，继续用本机</button>
 <button id="go" class="primary" hidden>确认</button>
@@ -62,13 +64,13 @@ details{margin:10px 0}#warn{color:#91451b}#back{background:transparent;border:0}
 <output id="error" role="alert" style="color:#973e27"></output>
 <details><summary>哪些内容会接续？</summary>
 <small>接续时传输聊天、剧情、角色、记忆、朋友圈、部分插件记录和关联的新增媒体。首次发送会核对完整文字记录，旧缓存媒体沿用原备份。之后仅传有变化的记录。单项媒体或插件数据超过 12 MB 会跳过，较大的批次会限制媒体和插件数据量。插件保存的内容可能含私密信息。</small>
-<p></p><small>手动确认或开启自动接续后把加密包传到本站 Netlify，可能占用流量和存储。接收成功后尝试移除中转分片。两端各自保留冲突项，不传播删除。不传 API 配置、离线推送配置或桌面主题。请保留原备份。</small>
+<p></p><small>手动确认或开启自动保存后把加密包传到本站 Netlify，可能占用流量和存储。接收成功后尝试移除中转分片。两端各自保留冲突项，不传播删除。不传 API 配置、离线推送配置或桌面主题。请保留原备份。</small>
 </details>
 <button id="back">返回 Float</button>
-<section id="escape" hidden><h2>正在等另一台交回进度</h2>
-<small>本机记录保留着。切换期间可以关闭此页面。</small>
+<section id="escape" hidden><h2>这台手机正在等待</h2>
+<small>本机记录保留着。点击「检查进度」可查看另一台已保存的版本。</small>
 <details><summary>应急选项 · 单独使用本机</summary>
 <small>仅在网络故障或需要抢救本机记录时使用。请先退出另一台手机上的 Float，单独继续可能导致进度不同或后台重复调用。</small>
 <button id="local">我知道了，单独使用本机</button></details></section>
 </main>
-<script type="module" src="/float-ui.mjs?auto=21"></script></html>
+<script type="module" src="/float-ui.mjs?v=31"></script></html>
