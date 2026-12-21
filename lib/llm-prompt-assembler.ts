@@ -15,7 +15,10 @@ import { matchesActiveTags } from "./content-tag-utils";
 import { formatXiaohongshuShareForPrompt } from "./chat-share";
 import { stripStateAndInnerForPrompt } from "./prompt-sanitizer";
 import { formatPromptTimestamp, getPromptTimestampOptionsForTimeContext, resolvePromptTimeAware, type PromptTimestampOptions } from "./prompt-time";
-import { formatCharacterRelationsForPrompt } from "./character-world-storage";
+import { loadMomentPosts } from "./moments-storage";
+import { loadCharacters } from "./character-storage";
+import { pathContext, readPaths, visibleNews } from "./life-path";
+import { formatCharacterRelationsForPrompt, getCharacterWorldGroup } from "./character-world-storage";
 import { buildCharacterTimeContext, buildGroupTimeContext, type CharacterTimeContext } from "./character-time";
 import { formatShoppingPaymentRequestHistory } from "./shopping-payment-request";
 import { buildGroupAdminBracketText } from "./group-admin";
@@ -1146,6 +1149,21 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
 
     if (appId === "chat" && activeTags.includes("text") && history.at(-1)?.sessionId) {
         finalPayload.push({ role: "system", content: CHARACTER_LISTENING_INVITE_PROTOCOL, _debugMeta: { marker: "character_listening_invite" } });
+    }
+    const personalScene = appId === "chat" || (appId === "story" && input.characterRelations !== null)
+        || (appId === "diary" && activeTags.includes("entries"));
+    const ownMoment = appId === "moments" && !activeTags.some(t => t === "npc" || t === "npc_reply");
+    if (personalScene || ownMoment) {
+        const life = readPaths();
+        if (life.peers || life.people.some(p => p.id === character.id)) {
+            const world = getCharacterWorldGroup(character.id);
+            const note = pathContext(life.people.find(p => p.id === character.id && p.world === world?.id));
+            if (note) finalPayload.push({ role: "system", content: note, _debugMeta: { marker: "life_path" } });
+            if (world && life.peers && personalScene) {
+                const news = visibleNews(character.id, world.memberIds, loadMomentPosts(), loadCharacters());
+                if (news) finalPayload.push({ role: "system", content: news, _debugMeta: { marker: "circle_news" } });
+            }
+        }
     }
     const together = appId === "chat" ? (typeof listeningRoomPrompt === "function" ? listeningRoomPrompt(character.id, history.at(-1)?.sessionId) : "") : "";
     if (together || history.some(message => message.listeningContext || message.mediaType === "music_share" || message.mediaType === "music")) {

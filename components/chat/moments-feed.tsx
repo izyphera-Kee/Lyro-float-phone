@@ -19,6 +19,7 @@ import {
 import { findChatAltAccount } from "@/lib/chat-alt-account-storage";
 import { saveChatImageToIndexedDB, getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
 import type { MomentComment, MomentPost } from "@/lib/moments-types";
+import { LifeShelf } from "./life-shelf";
 import { MomentPostCard } from "./moment-post-card";
 import { MomentsCompose } from "./moments-compose";
 import { ConfirmDialog } from "@/components/ui/modal";
@@ -692,6 +693,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
                 {coverError && <p className="moments-cover-status" role="status">{coverError}</p>}
                 {uploadingCover && <p className="moments-cover-status" role="status">正在保存封面…</p>}
 
+                {!personalMode && <LifeShelf />}
                 {/* Unread notifications banner */}
                 {!personalMode && unreadNotifs.length > 0 && (
                     <button

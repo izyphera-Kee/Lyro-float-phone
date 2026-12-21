@@ -6,11 +6,9 @@
 import {
     addMomentPost,
     addMomentComment,
-    addPendingReaction,
     findRecentDuplicateMomentPost,
     getVisibleComments,
     getVisiblePosts,
-    loadMomentsConfig,
 } from "./moments-storage";
 import { loadChatContacts, loadChatSessions, loadChatMessages, createOrGetSession, addChatContact } from "./chat-storage";
 import { parseAndSaveResponse } from "./follow-up-service";
@@ -19,7 +17,7 @@ import { loadCharacters } from "./character-storage";
 import { clearRequestsForCharacter, dispatchFriendRequestUpdated } from "./friend-request-storage";
 import { sendBrowserNotification } from "./browser-notification";
 import type { MomentPost, MomentComment } from "./moments-types";
-import { attachMomentPhotoInBackground, parseMomentPostResponse } from "./moments-engine";
+import { attachMomentPhotoInBackground, parseMomentPostResponse, onCharacterPost } from "./moments-engine";
 import { isAbortError, throwIfAborted } from "./abort-utils";
 
 // ── Types ──
@@ -337,15 +335,7 @@ async function dispatchMomentsPost(action: ActionTag, context: ActionContext): P
     console.log(`[ActionParser] Created moments post from ${context.sourceEngine} engine`);
     dispatchMomentsUpdated();
 
-    // Trigger NPC reactions (same as moments-engine flow)
-    const cfg = loadMomentsConfig();
-    const delay = (cfg.npcReactionDelayMin + Math.random() * cfg.npcReactionDelayMin) * 60 * 1000;
-    addPendingReaction({
-        type: "npc_reaction",
-        postId: post.id,
-        characterId: context.characterId,
-        fireAt: Date.now() + delay,
-    });
+    onCharacterPost(post);
 }
 
 function dispatchMomentsComment(action: ActionTag, context: ActionContext): void {

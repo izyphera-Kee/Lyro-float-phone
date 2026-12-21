@@ -59,7 +59,7 @@ export type AIMomentSchedule = {
 
 export type PendingReaction = {
     id: string;
-    type: "npc_reaction" | "ai_comment" | "character_reply" | "npc_reply";
+    type: "npc_reaction" | "ai_comment" | "character_reply" | "npc_reply" | "circle";
     postId: string;
     characterId: string;
     fireAt: number;                   // 触发时间戳 ms

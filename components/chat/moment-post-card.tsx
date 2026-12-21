@@ -1,5 +1,7 @@
 "use client";
 
+import { neighborAvatar } from "./neighbor-avatar";
+
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import type { MomentPost, MomentComment } from "@/lib/moments-types";
@@ -124,8 +126,8 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
         return authorType === "user" ? (resolveChatAccountUserIdentity(chatAccountId)?.name ?? userIdentity?.name ?? "我") : getCharName(authorId);
     };
 
-    const getAuthorAvatar = (authorType: "user" | "character" | "npc", authorId: string, chatAccountId?: string): string | null => {
-        if (authorType === "npc") return null;
+    const getAuthorAvatar = (authorType: "user" | "character" | "npc", authorId: string, chatAccountId?: string, nickname?: string): string | null => {
+        if (authorType === "npc") return neighborAvatar(nickname || authorId);
         return authorType === "user" ? (resolveChatAccountUserIdentity(chatAccountId)?.avatarUrl ?? userIdentity?.avatarUrl ?? null) : getCharAvatar(authorId);
     };
 
@@ -715,7 +717,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                         <div className="feed-comments flex flex-col gap-1 w-full mt-1">
                             {commentThreads.map(({ root, replies }) => {
                                 const rootName = getAuthorName(root.authorType, root.authorId, root.authorName, root.chatAccountId);
-                                const rootAvatar = getAuthorAvatar(root.authorType, root.authorId, root.chatAccountId);
+                                const rootAvatar = getAuthorAvatar(root.authorType, root.authorId, root.chatAccountId, root.authorName);
                                 const rootReplyName = root.replyToAuthorId
                                     ? getAuthorName(root.replyToAuthorType || "character", root.replyToAuthorId, root.replyToAuthorName)
                                     : null;
@@ -801,7 +803,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                             <div className="feed-comment-replies flex flex-col gap-1 w-full mt-1 pl-[40px]">
                                                 {replies.map((reply) => {
                                                     const replyName = getAuthorName(reply.authorType, reply.authorId, reply.authorName, reply.chatAccountId);
-                                                    const replyAvatar = getAuthorAvatar(reply.authorType, reply.authorId, reply.chatAccountId);
+                                                    const replyAvatar = getAuthorAvatar(reply.authorType, reply.authorId, reply.chatAccountId, reply.authorName);
                                                     const replyTargetName = reply.replyToAuthorId
                                                         ? getAuthorName(reply.replyToAuthorType || "character", reply.replyToAuthorId, reply.replyToAuthorName)
                                                         : null;
