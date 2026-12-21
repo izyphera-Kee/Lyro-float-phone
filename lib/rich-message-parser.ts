@@ -179,7 +179,7 @@ const RICH_PATTERNS: {
                     useReferenceImage: m[1] === "使用参考图",
                     // Permission gate only. The image service makes the final
                     // decision from this text-model-authored description.
-                    useUserReferenceImage: true,
+                    useUserReferenceImage: m[1] === "使用参考图",
                 },
             };
         },
