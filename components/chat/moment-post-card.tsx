@@ -1,5 +1,6 @@
 "use client";
 
+import { FaceDialog } from "./familiar-book";
 import { neighborAvatar } from "./neighbor-avatar";
 
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
@@ -70,6 +71,14 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     const [postUseReferenceDraft, setPostUseReferenceDraft] = useState(false);
     const [postUseUserReferenceDraft, setPostUseUserReferenceDraft] = useState(false);
     const [postLocationDraft, setPostLocationDraft] = useState("");
+    const [faceId, setFaceId] = useState("");
+    const avatarAction = (m:MomentComment) => m.face && !currentChatAccountId ? {
+        role:"button", tabIndex:0, "aria-label":"查看"+m.authorName+"的熟人小记",
+        onClick:(e:React.MouseEvent)=>{e.stopPropagation();setFaceId(m.authorId)},
+        onKeyDown:(e:React.KeyboardEvent)=>{
+            if(e.key==="Enter" || e.key===" "){e.preventDefault();e.stopPropagation();setFaceId(m.authorId)}
+        },
+    } : {};
     const [editingComment, setEditingComment] = useState<MomentComment | null>(null);
     const [commentDraft, setCommentDraft] = useState("");
     const [deleteCommentTarget, setDeleteCommentTarget] = useState<MomentComment | null>(null);
@@ -617,6 +626,9 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                 document.body,
             )}
 
+            {faceId && typeof document !== "undefined" && createPortal(
+                <FaceDialog owner={post.authorType==="user"?"user":post.authorId} identity={post.userIdentityId}
+                    id={faceId} close={()=>setFaceId("")}/>,document.body)}
             {editingComment && typeof document !== "undefined" && createPortal(
                 <div className="modal-overlay" data-ui="modal" onClick={() => setEditingComment(null)}>
                     <div className="modal-dialog feed-post-edit-dialog" data-ui="modal-dialog" onClick={e => e.stopPropagation()}>
@@ -729,7 +741,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                             onClick={(event) => handleCommentPress(root, event)}
                                         >
                                             <div
-                                                className="feed-comment-avatar feed-comment-avatar-root w-[32px] h-[32px] rounded-full shrink-0 bg-[var(--c-input)] overflow-hidden flex items-center justify-center"
+                                                {...avatarAction(root)} className="feed-comment-avatar feed-comment-avatar-root w-[32px] h-[32px] rounded-full shrink-0 bg-[var(--c-input)] overflow-hidden flex items-center justify-center"
                                             >
                                                 {rootAvatar ? (
                                                     <img src={rootAvatar} alt="" className="feed-comment-avatar-image w-full h-full object-cover" />
@@ -814,7 +826,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                                             onClick={(event) => handleCommentPress(reply, event)}
                                                         >
                                                             <div
-                                                                className="feed-comment-avatar feed-comment-avatar-child w-[22px] h-[22px] rounded-full shrink-0 bg-[var(--c-input)] overflow-hidden flex items-center justify-center mt-[2px]"
+                                                                {...avatarAction(reply)} className="feed-comment-avatar feed-comment-avatar-child w-[22px] h-[22px] rounded-full shrink-0 bg-[var(--c-input)] overflow-hidden flex items-center justify-center mt-[2px]"
                                                             >
                                                                 {replyAvatar ? (
                                                                     <img src={replyAvatar} alt="" className="feed-comment-avatar-image w-full h-full object-cover" />
