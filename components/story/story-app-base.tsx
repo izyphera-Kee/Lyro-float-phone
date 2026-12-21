@@ -482,12 +482,45 @@ const StoryComposer = memo(function StoryComposer({
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const { latest, hasDraft, setDraft, flush } = useStoryInputDraft(sessionId, textareaRef);
-  const initialDraft = useRef(latest.current);
   const composing = useRef(false);
   const [quickPanelOpen, setQuickPanelOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [photo, setPhoto] = useState<File>();
   const photoPicker = useRef<HTMLInputElement>(null);
+
+  // A stale Android input connection can outlive closing and reopening the keyboard.
+  // Replace only the native editor. Keep the session, attachment and draft hook mounted.
+  const [editor, setEditor] = useState(() => ({ id: 0, seed: latest.current, start: 0, end: 0, top: 0 }));
+  const emptyTap = useRef<number | null>(null);
+  const repairedAt = useRef(-Infinity);
+  const reconnect = () => {
+    const field = textareaRef.current;
+    if (!field || composing.current || document.hidden || field.disabled || field.readOnly || field.closest("[inert]")) return;
+    const seed = field.value || latest.current;
+    const start = field.selectionStart;
+    const end = field.selectionEnd;
+    const top = field.scrollTop;
+    if (seed !== latest.current) setDraft(seed, field);
+    emptyTap.current = null;
+    repairedAt.current = performance.now();
+    setShortcutsOpen(false);
+    setEditor(prev => ({ id: prev.id + 1, seed, start, end, top }));
+  };
+  useLayoutEffect(() => {
+    const field = textareaRef.current;
+    if (!editor.id || !field || document.hidden || field.closest("[inert]")) return;
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(editor.start, editor.end);
+    field.scrollTop = editor.top;
+  }, [editor]);
+  const retryEmptyTap = (field: HTMLTextAreaElement) => {
+    if (!/Android/i.test(navigator.userAgent) || field.value || latest.current || composing.current) return;
+    const now = performance.now();
+    const previous = emptyTap.current;
+    emptyTap.current = now;
+    // Never interrupt typing, double taps or selection. No timers or automatic focus on resume.
+    if (previous !== null && now - previous >= 1200 && now - previous < 30000 && now - repairedAt.current >= 6000) reconnect();
+  };
 
   const shortcutsRef = useRef<HTMLDivElement>(null);
   const { onResize } = shortcuts;
@@ -661,10 +694,12 @@ const StoryComposer = memo(function StoryComposer({
       <textarea
         ref={textareaRef}
         rows={1}
-        defaultValue={initialDraft.current}
+        key={editor.id}
+        defaultValue={editor.seed}
+        onClick={event => { if (event.detail === 1) retryEmptyTap(event.currentTarget); }}
         onFocus={(event) => { resizeStoryComposerTextarea(event.currentTarget); rememberSelection(event.currentTarget); }}
         onBlur={() => { composing.current = false; flush(); }}
-        onCompositionStart={() => { composing.current = true; }}
+        onCompositionStart={() => { emptyTap.current = null; composing.current = true; }}
         onCompositionEnd={event => {
           composing.current = false;
           setDraft(event.currentTarget.value, event.currentTarget);
@@ -674,6 +709,7 @@ const StoryComposer = memo(function StoryComposer({
         onSelect={(event) => rememberSelection(event.currentTarget)}
         onKeyUp={(event) => rememberSelection(event.currentTarget)}
         onInput={(event) => {
+          emptyTap.current = null;
           const active = composing.current || (event.nativeEvent as InputEvent).isComposing;
           setDraft(event.currentTarget.value, event.currentTarget, active);
           if (active) return;
@@ -700,6 +736,7 @@ const StoryComposer = memo(function StoryComposer({
         {isGenerating ? <StopIcon width={17} height={17} /> : <PaperAirplaneIcon width={17} height={17} className="story-send-icon" />}
       </button>
       {shortcutsOpen && <div className="story-composer-shortcuts" ref={shortcutsRef} role="group" aria-label="剧情快捷操作">
+        <button type="button" onClick={reconnect}>恢复键盘</button>
         <StoryShortcutSwitch label="通用流式输出" checked={shortcuts.streaming} onToggle={shortcuts.onStreaming} />
         <StoryShortcutSwitch label="时间感知" checked={shortcuts.timeAware} onToggle={shortcuts.onTimeAware} />
         <StoryShortcutSwitch label="状态栏" checked={!!shortcuts.statusId} disabled={!shortcuts.status.length && !shortcuts.statusId} onToggle={shortcuts.toggleStatus} />
