@@ -13,6 +13,7 @@ import {
     updateMomentComment,
     deleteMomentCommentThread,
 } from "@/lib/moments-storage";
+import { loadUserIdentities, resolveUserIdentity } from "@/lib/settings-storage";
 import { loadCharacters } from "@/lib/character-storage";
 import { resolveChatCharacterAvatar } from "@/lib/chat-storage";
 import { loadChatScope, resolveChatAccountUserIdentity } from "@/lib/chat-scope-storage";
@@ -268,7 +269,11 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     const fallbackPhotoDescription = post.photoDescription && !post.photoUrl
         ? post.photoDescription
         : null;
-    const canRetryPhoto = Boolean(fallbackPhotoDescription) && post.photoGenerationStatus !== "pending" && !photoRegenerating;
+    const canRetryPhoto = Boolean(fallbackPhotoDescription) && !photoRegenerating;
+    const photoIdentityId = showPhotoPromptEditor && (post.userIdentityId || loadChatScope().userIdentityId);
+    const photoIdentity = showPhotoPromptEditor && (photoIdentityId
+        ? loadUserIdentities().find(item => item.id === photoIdentityId)
+        : resolveUserIdentity(characterId, "moments"));
     const canRegeneratePhoto = Boolean(resolvedPhotoUrl)
         && Boolean(post.photoUrl)
         && Boolean(post.photoDescription?.trim());
@@ -290,6 +295,10 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
         const nextDescription = photoPromptDraft.trim();
         if (!nextDescription) {
             setPhotoRetryError("提示词不能为空");
+            return;
+        }
+        if (isMomentEmptyScene(nextDescription) && (photoUseReferenceDraft || photoUseUserReferenceDraft)) {
+            setPhotoRetryError("提示词要求无人出镜。请修改提示词，或勾选无人空景后再生成。");
             return;
         }
         setShowPhotoPromptEditor(false);
@@ -446,7 +455,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                 <MomentInlineBilingualText text={fallbackPhotoDescription} defaultExpanded={defaultTranslationExpanded} />
                             </div>
                         </div>
-                        {canRetryPhoto && (
+                        {canRetryPhoto && post.photoGenerationStatus !== "pending" && (
                             <div className="flex items-center gap-3 ts-12 text-[var(--c-text)]">
                                 <span className="flex-1 opacity-80">{post.photoGenerationError?.includes("参考图") ? post.photoGenerationError : "文字预览"}</span>
                                 <button type="button" className="ui-btn ui-btn-ghost" onClick={openPhotoPromptEditor}>生成图片</button>
@@ -483,8 +492,8 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                 disabled={photoRegenerating}
                             />
                             <label className="chat-generated-image-prompt-check">
-                                <input type="checkbox" checked={photoNoPeopleDraft || isMomentEmptyScene(photoPromptDraft)}
-                                    disabled={photoRegenerating || isMomentEmptyScene(photoPromptDraft)}
+                                <input type="checkbox" checked={photoNoPeopleDraft || (isMomentEmptyScene(photoPromptDraft) && !photoUseReferenceDraft && !photoUseUserReferenceDraft)}
+                                    disabled={photoRegenerating || (isMomentEmptyScene(photoPromptDraft) && !photoUseReferenceDraft && !photoUseUserReferenceDraft)}
                                     onChange={event => {
                                         setPhotoNoPeopleDraft(event.target.checked);
                                         if (event.target.checked) {
@@ -515,7 +524,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                         disabled={photoRegenerating || photoNoPeopleDraft || isMomentEmptyScene(photoPromptDraft)}
                                         onChange={e => setPhotoUseUserReferenceDraft(e.target.checked)}
                                     />
-                                    <span>使用用户参考图（我）{!hasUserRef && " · 未配置或未启用"}</span>
+                                    <span>使用用户参考图（{photoIdentity ? photoIdentity.name : "我"}）{!hasUserRef && " · 未配置或未启用"}</span>
                                 </label>
                             ) : (
                                 <div className="chat-generated-image-prompt-empty-hint">当前用户身份未配置参考图</div>
