@@ -1,13 +1,26 @@
-/**
- * The chat/moments text model writes the image description. This detector turns
- * that model-authored description into the final user-reference decision. The
- * UI switch remains an explicit permission gate; scenery/object-only pictures
- * never receive the user's face reference merely because the gate is enabled.
- */
+// Legacy photo tags use the same flag for one or both people.
+export function photoSubjects(description: string, characterName?: string, userName?: string) {
+    const text = description.normalize("NFKC").toLowerCase();
+    function visible(value?: string) {
+        const name = value?.normalize("NFKC").trim().toLowerCase();
+        if (!name || /^(我|你|他|她|自己)$/.test(name)) return false;
+        const parts = text.split(name);
+        return parts.slice(1).some((part, i) => {
+            const before = parts[i].trimEnd();
+            const after = part.trimStart();
+            if (/(?:摄影师?|拍摄者|拍照者|来自|没有|未出现|不出现|献给|送给|拍给|by):?\s*$/.test(before)) return false;
+            if (/^(?:没有|未|不)(?:入镜|出镜|出现)|^(?:在镜头外|镜头外|负责拍|掌镜|拍摄|拍的|拍下|拍照|送的|买的|做的|视角|镜头下)/.test(after)) return false;
+            return !/^的/.test(after) || /^的(?:脸|眼|唇|头|手|侧|正|背|身|半身|全身|近|特写|肖像|倒影|自拍|照片|合影|合照|轮廓|笑|剪影|影子|上半身|长发|短发)/.test(after);
+        });
+    }
+    const both = /我们(?:俩|两个|两人)?的?(?:合照|合影|自拍|同框)|你和我|我和你|^两人同框|^情侣合照/.test(text);
+    const user = both || visible(userName) || visible("用户") || /你(?:本人|的脸|的自拍|的肖像|出镜|入镜)|(?:和|与)你(?:的)?(?:合影|合照|同框)|\buser portrait\b/.test(text);
+    const owner = both || visible(characterName) || visible("发帖人") || visible("角色") || visible("男主") || /本人出镜|自己出镜/.test(text);
+    const portrait = /自拍(?!杆)|对镜拍|正脸|侧脸|人像|半身照|全身照|肖像|男人|男子|男生|男性|他(?:正|在|坐|站|走|躺|看|穿|拿|靠|倚)|\b(?:selfie|self-portrait|portrait|man|male)\b/.test(text);
+    const other = /路人|女主|陌生|同事|朋友|游客|店员|模特|女[生人子孩]|\b(?:npc|woman|girl)\b/.test(text);
+    return { character: owner || (!user && portrait && !other), user };
+}
+
 export function descriptionNeedsUserReference(description: string, userName?: string): boolean {
-    const text = description.trim().toLowerCase();
-    if (!text) return false;
-    const normalizedName = userName?.trim().toLowerCase();
-    if (normalizedName && text.includes(normalizedName)) return true;
-    return /(?:合照|合影|双人|两个人|二人|情侣照|我们.{0,8}(?:照片|自拍|合影)|(?:和|与|同).{0,12}(?:用户|你).{0,8}(?:照片|自拍|合影)|(?:用户|你本人|你的脸|你的肖像|user).{0,8}(?:照片|肖像|自拍|出镜)|(?:画面|照片).{0,10}(?:出现|包含).{0,8}(?:用户|你))/.test(text);
+    return photoSubjects(description, undefined, userName).user;
 }

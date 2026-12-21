@@ -9,6 +9,7 @@ import {
 } from "./image-generation-service";
 import { storeMediaBlob } from "./media-cache-storage";
 import { readPhoneSnapshotCache, updatePhoneSnapshot } from "./checkphone-storage";
+import { photoSubjects } from "./image-reference-selection";
 import { loadCharacters } from "./character-storage";
 
 export const CHECKPHONE_IMAGES_UPDATED_EVENT = "checkphone-images-updated";
@@ -243,10 +244,15 @@ function enqueueJob(snapshot: CheckPhoneSnapshot, job: ImageJob, manual = false)
     let failure = "图片生成失败，请稍后刷新内容重试。";
     try {
       const ownerName = loadCharacters().find((character) => character.id === snapshot.characterId)?.name.trim();
-      const containsPerson = PERSON_IN_SCENE.test(job.scene) || Boolean(ownerName && job.scene.includes(ownerName));
-      const shouldUseCharacterReference = job.personal && containsPerson;
+      // Keep the original automatic slots. Captions are not evidence of who is in the picture.
+      const item = job.item;
+      const visual = job.personal && [item.videoDescription, item.imageDescription, item.mediaDescription, item.description].map(cleanScene).find(Boolean);
+      const scene = visual || job.scene;
+      const subjects = photoSubjects(scene, ownerName);
+      const shouldUseCharacterReference = job.personal && subjects.character;
+      const containsPerson = shouldUseCharacterReference || subjects.user || PERSON_IN_SCENE.test(scene.replace(/特写/g, ""));
       const result = await generateImageFromConfiguredApi({
-        description: generationDescription(job, shouldUseCharacterReference),
+        description: generationDescription({ ...job, scene }, shouldUseCharacterReference),
         characterId: snapshot.characterId,
         appId: "checkphone",
         useReferenceImage: shouldUseCharacterReference,
