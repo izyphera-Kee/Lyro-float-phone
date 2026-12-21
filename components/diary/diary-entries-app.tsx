@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import { Bot, ChevronLeft, Clock3, NotebookPen, Trash2, WandSparkles, X } from "lucide-react";
 import { DotsThree } from "@phosphor-icons/react";
 
+import { hideNativeTimelineEntries } from "@/lib/short-term-memory-records";
 import { loadCharacters } from "@/lib/character-storage";
 import type { Character } from "@/lib/character-types";
 import { generateDiaryEntryForCharacter } from "@/lib/diary-entry-engine";
@@ -215,6 +216,10 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
 
   const deleteEntry = useCallback((entry: DiaryEntry) => {
     deleteDiaryEntry(entry.id);
+    hideNativeTimelineEntries(entry.characterId, [{
+      id: entry.id, sourceApp: "diary", sourceDetail: "diary_entry", authorType: "character",
+      timestamp: entry.createdAt, content: "",
+    }]);
     setActiveEntry(current => current?.id === entry.id ? null : current);
     setDeleteCandidateEntry(current => current?.id === entry.id ? null : current);
     refreshEntries();
@@ -717,8 +722,8 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
         />
       ) : null}
 
-      {activeEntry ? (
-        <DiaryEntryDetail entry={activeEntry} onClose={() => setActiveEntry(null)} />
+      {activeEntry && !deleteCandidateEntry ? (
+        <DiaryEntryDetail entry={activeEntry} onDelete={() => setDeleteCandidateEntry(activeEntry)} onClose={() => setActiveEntry(null)} />
       ) : null}
 
       {deleteCandidateEntry ? (
@@ -734,7 +739,7 @@ export function DiaryEntriesApp({ onBack, onNotice }: DiaryEntriesAppProps) {
               <Trash2 size={24} strokeWidth={1.8} />
             </div>
             <h2 id="diary-entry-delete-title">删除日记</h2>
-            <p>这篇日记会被删除，对应的短期记忆事件也会消失。</p>
+            <p style={{ overflowWrap: "anywhere" }}>确定删除《{deleteCandidateEntry.title}》吗？这篇日记和对应的短期记忆会一起移除。已生成的长期摘要和聊天记录会保留。</p>
             <div>
               <button type="button" className="nw-secondary-btn" onClick={() => setDeleteCandidateEntry(null)}>取消</button>
               <button type="button" className="nw-danger-btn" onClick={() => deleteEntry(deleteCandidateEntry)}>
@@ -1097,7 +1102,7 @@ function CharacterAvatarGrid({ characters, selectedIds, busyIds, disabled, onTog
   );
 }
 
-function DiaryEntryDetail({ entry, onClose }: { entry: DiaryEntry; onClose: () => void }) {
+function DiaryEntryDetail({ entry, onClose, onDelete }: { entry: DiaryEntry; onDelete: () => void; onClose: () => void }) {
   const markers = getEntryMarkers(entry);
   return (
     <div className="nw-modal-backdrop" role="dialog" aria-modal="true" onClick={onClose}>
@@ -1112,6 +1117,7 @@ function DiaryEntryDetail({ entry, onClose }: { entry: DiaryEntry; onClose: () =
               <h2>{entry.title}</h2>
             </div>
             <div className="diary-entry-detail-top">
+              <button type="button" style={{ color: "#b55349", minHeight: 40, whiteSpace: "nowrap" }} onClick={onDelete}>删除这篇</button>
               <button type="button" onClick={onClose}>关闭</button>
               {markers.length > 0 ? (
                 <span className="diary-entry-detail-markers">
