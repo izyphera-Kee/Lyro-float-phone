@@ -53,7 +53,7 @@ import { sendBrowserNotification } from "./browser-notification";
 import { buildTwoLevelMomentThreads } from "./moments-comment-threading";
 import { DEFAULT_MOMENTS_BILINGUAL_PROMPT, resolveBilingualPrompt } from "./bilingual-prompt-defaults";
 import { generateMomentPhoto, isMomentEmptyScene } from "./moment-photo-generation";
-import { descriptionNeedsUserReference } from "./image-reference-selection";
+import { photoSubjects } from "./image-reference-selection";
 import { isAbortError, throwIfAborted } from "./abort-utils";
 import { getChatImageFromIndexedDB, saveChatImageToIndexedDB } from "./chat-asset-storage";
 import {
@@ -308,7 +308,7 @@ async function triggerAIPost(characterId: string): Promise<void> {
         // Append trigger instruction
         llmMessages.push({
             role: "user",
-            content: "请发一条朋友圈。配图为可选项。如果是景物、食物或物件特写，优先保持无人空景，用[照片:无人空景:描述]，不要为使用参考图而加人物。实际入镜才写[照片:角色出镜:描述]、[照片:用户出镜:描述]或[照片:两人同框:描述]。有路人但没有这两位时用[照片:不使用参考图:描述]。",
+            content: "请发一条朋友圈。配图为可选项。如果是景物、食物或物件特写，优先保持无人空景，用[照片:无人空景:描述]，不要为使用参考图而加人物。拍摄者和被提到的人不算出镜。角色单人照须写出角色名及外观，禁止添加未出镜的人。实际入镜才写[照片:角色出镜:描述]、[照片:用户出镜:描述]或[照片:两人同框:描述]。有路人但没有这两位时用[照片:不使用参考图:描述]。",
             _debugMeta: { marker: "moments_trigger" },
         });
 
@@ -355,8 +355,10 @@ async function triggerAIPost(characterId: string): Promise<void> {
             photoDescription: parsed.photoDescription,
             photoUseReferenceImage: parsed.photoUseReferenceImage === true,
             photoNoPeople: parsed.photoNoPeople,
+            ...(parsed.photoUseUserReferenceImage && input.userIdentity?.id ? { userIdentityId: input.userIdentity.id } : {}),
             photoUseUserReferenceImage: parsed.photoUseUserReferenceImage === true,
-            photoGenerationStatus: parsed.photoDescription ? "pending" : undefined,
+            photoGenerationStatus: parsed.confirmSubjects ? "failed" : parsed.photoDescription ? "pending" : undefined,
+            photoGenerationError: parsed.confirmSubjects ? "请确认出镜人物和参考图。" : undefined,
             visibility,
         });
         if (!post) {
@@ -364,7 +366,7 @@ async function triggerAIPost(characterId: string): Promise<void> {
             return;
         }
 
-        if (parsed.photoDescription) {
+        if (parsed.photoDescription && !parsed.confirmSubjects) {
             attachMomentPhotoInBackground(post.id, parsed.photoDescription, characterId, parsed.photoUseReferenceImage === true, parsed.photoUseUserReferenceImage === true);
         }
 
@@ -1154,29 +1156,26 @@ export function parseMomentPostResponse(rawText: string, userName?: string, char
     photoUseReferenceImage?: boolean;
     photoUseUserReferenceImage?: boolean;
     photoNoPeople?: boolean;
+    confirmSubjects?: boolean;
 } | null {
     const blockMatch = rawText.match(/\[朋友圈\]\s*([\s\S]*?)\s*\[\/朋友圈\]/);
     const text = blockMatch ? blockMatch[1] : rawText;
     const photo = text.match(/\[照片[:：]\s*(?:(无人空景|角色出镜|用户出镜|两人同框|使用参考图|不使用参考图)\s*[:：]\s*)?([^\]]+)\]/);
     const photoDescription = photo?.[2].trim();
     const mode = photo?.[1];
+    const legacy = !mode || mode === "使用参考图";
+    const subject = photoSubjects(photoDescription || "", characterName, userName);
     const photoNoPeople = Boolean(photoDescription && (mode === "无人空景" || isMomentEmptyScene(photoDescription)));
-    const legacyCharacterVisible = Boolean(photoDescription && (
-        /自拍|对镜拍|\bselfie\b|(?:角色本人|发帖人)(?:正)?(?:出镜|站|坐|露脸)/i.test(photoDescription)
-        || (characterName && photoDescription.split(characterName).slice(1).some(rest =>
-            /^(?:[，, ：:]\s*)?(?:的(?:侧脸|正脸|背影|身影)|(?:正|也|在)?(?:站|坐|躺|蹲|牵手|出镜|露脸))/.test(rest)))
-    ));
     const photoUseReferenceImage = Boolean(photoDescription && !photoNoPeople && (
-        mode === "角色出镜" || mode === "两人同框"
-        || ((!mode || mode === "使用参考图") && legacyCharacterVisible)
+        mode === "角色出镜" || mode === "两人同框" || (legacy && subject.character)
     ));
     const photoUseUserReferenceImage = Boolean(photoDescription && !photoNoPeople && (
-        mode === "用户出镜" || mode === "两人同框"
-        || (mode === "使用参考图" && descriptionNeedsUserReference(photoDescription, userName))
+        mode === "用户出镜" || mode === "两人同框" || (mode === "使用参考图" && subject.user)
     ));
     const content = text.replace(/\[照片[:：]\s*[^\]]*\]/g, "").replace(/\[朋友圈\]|\[\/朋友圈\]/g, "").trim();
     if (!content) return null;
-    return { content, photoDescription, photoUseReferenceImage, photoUseUserReferenceImage, photoNoPeople };
+    const confirmSubjects = mode === "使用参考图" && !photoNoPeople && !photoUseReferenceImage && !photoUseUserReferenceImage;
+    return { content, photoDescription, photoUseReferenceImage, photoUseUserReferenceImage, photoNoPeople, confirmSubjects };
 }
 
 // ── Helpers ──
@@ -1217,7 +1216,7 @@ export function attachMomentPhotoInBackground(
             : { photoGenerationStatus: "failed", photoGenerationError: reason });
         dispatchMomentsUpdated();
         // 失败时只在当下弹一次提示（卡片上不再挂红字），中断不算失败
-        if (!photoUrl && !aborted) dispatchMomentPhotoGenerationFailed(reason);
+        if (!photoUrl && !aborted && !reason.includes("参考图")) dispatchMomentPhotoGenerationFailed(reason);
     })();
 }
 
