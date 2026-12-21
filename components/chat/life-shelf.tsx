@@ -1,5 +1,6 @@
 "use client";
 
+import { FamiliarBook } from "./familiar-book";
 import { useEffect, useState } from "react";
 import { loadCharacters } from "@/lib/character-storage";
 import { getCharacterWorldGroup } from "@/lib/character-world-storage";
@@ -107,8 +108,11 @@ export function LifeShelf() {
             <div className="ls-card">
                 <label className="ls-line">同一世界的朋友互相串门<input type="checkbox" checked={state.peers} onChange={e=>writePaths({...readPaths(),peers:e.target.checked})}/></label>
                 <label className="ls-line">我的公开动态偶遇新面孔<input type="checkbox" checked={state.neighbors} onChange={e=>writePaths({...readPaths(),neighbors:e.target.checked})}/></label>
+                <label className="ls-line">让评论区的熟人记住彼此<input type="checkbox" checked={!!state.familiar} onChange={e=>writePaths({...readPaths(),familiar:e.target.checked})}/></label>
+                {state.familiar && <small>角色的新动态会遇见熟人。想在自己的公开动态下也认识熟人，请同时开启「偶遇新面孔」。点新评论的头像能看小记，点正文照常回复。</small>}
                 <details><summary>范围与用量</summary><small>
-                    串门只在可见好友中抽一人，最多来回一次。新面孔只出现在主号对全部联系人可见的动态下。头像在本机绘制。
+                    熟人按发布者分开记忆，使用朋友圈接口单独的熟人提示词，参考最近动态和留言，不额外发起请求，资料会增加少量用量。暂停某人只在熟人模式下生效。
+                    串门只在可见好友中抽一人，最多来回一次。你的新面孔只出现在主号对全部联系人可见的动态下。头像在本机绘制。
                     自动日常在打开时按节奏推进，两次日常后尝试新走向，待选期间暂停。日常免费，串门、新面孔、回复和新走向使用朋友圈接口。构思走向会参考该角色最近最多六条主号私聊文字。
                     回避词按字面筛选新走向。确定前可以修改，手动模式可暂停推进。
                 </small></details>
@@ -117,6 +121,7 @@ export function LifeShelf() {
                 <div className="ls-line"><select className="ls-person" aria-label="选择人物" value={actor.id} onChange={e=>select(e.target.value)}>
                     {actors.map(c=><option key={c.id} value={c.id}>{c.name}{state.people.some(p=>p.id===c.id && p.idea && p.world===getCharacterWorldGroup(c.id)?.id)?" · 待选":""}</option>)}
                 </select><small>{world.name}</small></div>
+                {state.familiar && <FamiliarBook actor={actor} path={path}/>}
                 <CurrentPath key={JSON.stringify([actor.id,world.id])} path={path}/>
             </>:<p>这个世界还没有人。</p>}
         </>}

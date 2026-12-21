@@ -4,7 +4,9 @@
 // Prompts are assembled through the shared assemblePromptPayload() pipeline,
 // ensuring full character settings, world books, long-term memory, and user persona.
 
-import { lifeBusy, replyToNeighbor, runCircle, scheduleCircle, tickLife } from "./life-engine";
+import { readPaths } from "./life-path";
+import { writeVisitors } from "./familiar-faces";
+import { familiarComments, lifeMessages, lifeBusy, replyToNeighbor, runCircle, scheduleCircle, tickLife } from "./life-engine";
 import { loadCharacters } from "./character-storage";
 import { loadChatContacts } from "./chat-storage";
 import type { Character } from "./character-types";
@@ -460,6 +462,11 @@ async function generateNPCReactionsViaLLM(
     post: MomentPost,
     character: Character,
 ): Promise<void> {
+    if (readPaths().familiar && post.authorType==="character" && !post.chatAccountId) {
+        const created = await familiarComments(post);
+        if (created.length) triggerCharacterReplyIfNeeded(post,created);
+        return;
+    }
     const result = await buildNPCReactionMessages(post, character);
     if (!result) return;
 
@@ -823,7 +830,8 @@ async function generateAIComment(post: MomentPost, character: Character): Promis
                     return cName === replyToName;
                 });
             if (latestByTarget) {
-                replyToCommentId = latestByTarget.id;
+                if (latestByTarget.authorType==="npc") replyToAuthorId = latestByTarget.authorId;
+            replyToCommentId = latestByTarget.id;
             }
 
             addMomentComment({
@@ -863,6 +871,9 @@ async function generateTargetedNPCReply(
     triggeringComment: MomentComment,
     targetNpcName: string,
 ): Promise<boolean> {
+    if (readPaths().familiar && !post.chatAccountId && !triggeringComment.chatAccountId) {
+        return (await familiarComments(post,triggeringComment.id,targetNpcName)).length>0;
+    }
     const resolved = await resolveAssemblerInput(character.id, "npc_reply");
     if (!resolved) return false;
 
@@ -1031,6 +1042,7 @@ async function triggerCharacterReply(
                 console.warn(`[Moments] Skipping character reply to fake user target: "${replyToName}"`);
                 continue;
             }
+            if (latestByTarget.authorType==="npc") replyToAuthorId = latestByTarget.authorId;
             replyToCommentId = latestByTarget.id;
         } else if (replyToAuthorType === "user") {
             console.warn(`[Moments] Skipping character reply to user without existing target: "${replyToName}"`);
@@ -1601,6 +1613,19 @@ export async function previewMomentsNPCPrompt(characterId: string, postId: strin
     const posts = loadMomentPosts();
     const post = posts.find(p => p.id === postId);
     if (!post) return null;
+
+    if (readPaths().familiar && post.authorType==="character" && !post.chatAccountId) {
+        let preview: MomentsPreviewResult | null = null;
+        await writeVisitors(post,async (id,instruction,data)=>{
+            const slot = resolveBinding(loadBindingConfig(),id,"moments");
+            const api = loadApiConfigs().find(c=>c.id===slot.apiConfigId);
+            const messages = lifeMessages(instruction,data);
+            preview = { messages:api ? previewMessagesForApi(api,null,messages) : messages,
+                characterName:character.name,model:api?.defaultModel ?? "(未绑定)",presetName:"评论区熟人" };
+            return null;
+        });
+        return preview;
+    }
 
     const result = await buildNPCReactionMessages(post, character);
     if (!result) return null;

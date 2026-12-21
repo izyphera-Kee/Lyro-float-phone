@@ -7,11 +7,11 @@ const key = "ai_phone_life_paths_v1";
 registerKvMigration(key);
 export type Chapter = { at: number; text: string; kind: "day" | "turn" };
 export type Path = {
-    id: string; world: string; pace: number; focus: string; avoid: string;
+    id: string; world: string; pace: number; circleHint?: string; focus: string; avoid: string;
     next: number; days: number; log: Chapter[]; idea?: string; skipped?: string;
     error?: string; nextScenes?: string[];
 };
-export type Paths = { peers: boolean; neighbors: boolean; people: Path[] };
+export type Paths = { peers: boolean; neighbors: boolean; familiar?: boolean; quietFaces?: string[]; people: Path[] };
 export function readPaths(): Paths {
     const raw = kvGet(key);
     if (raw) {

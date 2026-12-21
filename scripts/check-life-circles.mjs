@@ -8,7 +8,7 @@ import {runInNewContext} from "node:vm";
 const dir=mkdtempSync(join(tmpdir(),"circle-"));
 process.on("exit",()=>rmSync(dir,{recursive:true,force:true}));
 const ver=parseInt(JSON.parse(readFileSync("node_modules/typescript/package.json")).version);
-const sources=["lib/life-path","lib/life-engine","lib/character-world-storage","lib/moments-storage","lib/diary-entry-storage","lib/diary-entry-types","lib/short-term-memory-records","lib/native-timeline-key","components/chat/neighbor-avatar"];
+const sources=["lib/familiar-faces","lib/life-path","lib/life-engine","lib/character-world-storage","lib/moments-storage","lib/diary-entry-storage","lib/diary-entry-types","lib/short-term-memory-records","lib/native-timeline-key","components/chat/neighbor-avatar"];
 execFileSync(process.execPath,["node_modules/typescript/bin/tsc",...(ver>=6?["--ignoreConfig"]:[]),"--noCheck","--noResolve","--module","commonjs","--target","es2022","--rootDir",".","--outDir",dir,...sources.map(s=>s+".ts")],{stdio:"inherit"});
 const db=new Map(),noop=()=>{}, people=["a","b","c"].map(id=>({id,name:id,persona:id}));
 const worlds=[["world_default",["a","b"]],["far",["c"]]].map(([id,memberIds])=>({id,name:id,memberIds,relations:[],userIdentityIds:[],userNodes:{}}));
@@ -18,7 +18,7 @@ const mocks={
  "./kv-db": {kvGet:k=>db.get(k),kvSet:(k,v)=>db.set(k,v),registerKvMigration:noop,registerDynamicPrefix:noop},
  "./character-storage":{loadCharacters:()=>people},
  "./chat-storage":{loadChatContacts:()=>people.map(c=>({characterId:c.id})),loadChatSessions:()=>[{id:"s",contactId:"a"}],loadChatMessages:()=>[{role:"user",content:"private"},{role:"user",content:"retracted",isRetracted:true}]},
- "./chat-scope-storage":{loadChatScope:()=>({}),characterMatchesChatScope:()=>true},
+ "./chat-scope-storage":{loadChatScope:()=>({}),resolveBoundUserIdentityId:()=>"u",characterMatchesChatScope:()=>true},
  "./settings-storage":{loadUserIdentities:()=>[{id:"u",name:"Player"}],resolveUserIdentity:()=>({id:"u"}),loadApiConfigs:()=>[{id:"api"}],resolveBinding:()=>({apiConfigId:"api"}),loadBindingConfig:noop},
  "./chat-engine":{sendLLMRequest:async(a,b,m)=>{calls++;last=m[1].content;return request ? request() : JSON.stringify(response)}},
  "./moments-db":new Proxy({},{get:()=>noop}),
@@ -43,7 +43,7 @@ assert.equal(diary.loadDiaryEntries()[0].id,keeper.id);
 assert.equal(diary.loadDiaryEntries().length,1);
 assert.equal(memory.mergeShortMemoryEntries("a",[native]).length,0);
 const world=load("lib/character-world-storage"),store=load("lib/moments-storage");
-const state=load("lib/life-path"),engine=load("lib/life-engine");
+const state=load("lib/life-path"),faces=load("lib/familiar-faces"),engine=load("lib/life-engine");
 const {neighborAvatar}=load("components/chat/neighbor-avatar");
 assert.equal(neighborAvatar("Kai"),neighborAvatar(" kai "));
 assert.notEqual(neighborAvatar("Kai"),neighborAvatar("Kira"));
@@ -98,3 +98,66 @@ await engine.runCircle(take(),post);assert.equal(store.loadMomentComments(post.i
 engine.scheduleCircle(post);const task=take();const count=calls;
 store.updateMomentPost(post.id,{visibility:["a"]});await engine.runCircle(task,post);assert.equal(calls,count);
 console.log("PASS: diary and duplicate memory removal, avatars, time, approval, rewind, stale requests, scope, bounded replies, NPC identity, post visibility");
+
+state.writePaths({...state.readPaths(),familiar:true});
+const host=(id,content)=>store.addMomentPost({authorType:"character",authorId:id,visibility:["a","b","c"],content});
+state.savePath({...state.findPath("a",p.world),circleHint:"local band"});
+const cast=host("a","first rehearsal"), other=host("b","separate host");
+const kai={name:"Kai",text:"lost a pick",tie:"bandmate",voice:"dry",recent:"practicing",like:true};
+response={people:[kai,{name:"Dee",to:"Kai",text:"I found it",tie:"producer"},{name:"Player",text:"fake"}]};
+let interactions=await engine.familiarComments(cast);
+assert.equal(interactions.length,2);assert(last.includes("local band"));
+const [first,second]=interactions;
+assert.equal(second.replyToCommentId,first.id);
+assert.equal(second.replyToAuthorId,first.authorId);
+assert.equal(store.loadMomentPosts().find(v=>v.id===cast.id).likes[0].authorId,first.authorId);
+assert(!last.includes("private")&&!last.includes("audition")&&!last.includes("separate host"));
+assert(faces.knownFriends("a","u").includes("bandmate"));
+assert(!faces.knownFriends("b","u").includes("bandmate"));
+assert(!faces.knownFriends("a","other"));
+const askKai=store.addMomentComment({postId:cast.id,authorType:"user",authorId:"user",replyToCommentId:first.id,content:"was it blue?"});
+response={people:[{name:"Fake",text:"Yes, thanks!",tie:"stranger",voice:"silly",attitude:"grateful",recent:"back to work"}]};
+const [reply]=await engine.familiarComments(cast,askKai.id,"Kai");
+assert.equal(reply.authorId,first.authorId);assert.equal(reply.authorName,"Kai");
+assert.equal(reply.face.tie,kai.tie);assert.equal(reply.face.voice,kai.voice);
+assert.equal(reply.face.attitude,"grateful");
+assert.equal(reply.replyToCommentId,askKai.id);
+assert(last.includes("was it blue?"));
+const beforeRepeat=calls;
+await engine.familiarComments(cast,askKai.id,"Kai");assert.equal(calls,beforeRepeat);
+store.addMomentComment({postId:cast.id,authorType:"user",authorId:"user",chatAccountId:"alt",replyToCommentId:reply.id,content:"not public"});
+const follow=host("a","next rehearsal");
+response={people:[{name:"Kai",text:"thanks again"},{name:"a",text:"fake"},{name:"Someone",text:"bad"}]};
+interactions=await engine.familiarComments(follow);
+assert(last.includes("grateful") && last.includes("was it blue?") && !last.includes("not public"));
+assert.equal(interactions.length,1);assert.equal(interactions[0].authorId,first.authorId);
+assert.equal(faces.visitors("a").find(v=>v.id===first.authorId).count,3);
+response={people:[kai]};const [separate]=await engine.familiarComments(other);
+assert(!last.includes("bandmate")&&!last.includes("back to work")&&!last.includes("local band"));
+assert.notEqual(separate.authorId,first.authorId);
+faces.quietFace(first.authorId,true);
+const quietPost=host("a","third rehearsal");
+assert.equal((await engine.familiarComments(quietPost)).length,0);
+assert(!last.includes("bandmate"));
+faces.quietFace(first.authorId,false);
+store.deleteMomentComment(askKai.id);
+response={people:[]};await engine.familiarComments(quietPost);assert(!last.includes("was it blue?"));
+request=()=>new Promise(resolve=>{release=resolve});
+const inflight=engine.familiarComments(quietPost);
+store.deleteMomentPost(follow.id);
+release(JSON.stringify({people:[kai]}));assert.equal((await inflight).length,0);
+request=null;
+const playerPost=store.addMomentPost({...me,userIdentityId:"u",content:"new picture"});
+response={people:[kai]};engine.scheduleCircle(playerPost);await engine.runCircle(take(),playerPost);
+const playerKai=store.loadMomentComments(playerPost.id)[0];
+assert.notEqual(playerKai.authorId,first.authorId);
+assert.equal(faces.visitors("user","u").length,1);
+assert.equal(faces.visitors("user","another").length,0);
+store.updateMomentPost(playerPost.id,{visibility:["a"]});
+assert.equal(faces.visitors("user","u").length,0);
+const beforeRestricted=calls;
+await engine.familiarComments(store.loadMomentPosts().find(p=>p.id===playerPost.id));
+assert.equal(calls,beforeRestricted);
+state.writePaths({...state.readPaths(),familiar:false});
+await engine.familiarComments(other);assert.equal(calls,beforeRestricted);
+console.log("PASS: familiar identities, public history, mutual replies, likes, muted people, deletion, in-flight updates, separate circles and opt-out");
