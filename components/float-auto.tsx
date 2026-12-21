@@ -9,10 +9,10 @@ function enabled() {
   try { return localStorage.getItem("float.link.save.v3") === "1" && localStorage.getItem("float.link.parked.v1") !== "1"; }
   catch { return false; }
 }
-function blockedBy(leaving=false):string {
+function blockedBy(leaving=false, idleComposer=false):string {
   if(!navigator.onLine)return "等待联网后保存。";
   if((!leaving && document.hidden) || document.querySelector("[data-progress-check]"))return "等待回到 Float 后保存。";
-  if(!leaving && document.activeElement?.matches('input,textarea,select,[contenteditable],iframe'))return "输入框仍打开，收起键盘回到桌面后再保存。";
+  if(!leaving && !idleComposer && document.activeElement?.matches('input,textarea,select,[contenteditable],iframe'))return "输入框仍打开，收起键盘回到桌面后再保存。";
   if([...document.querySelectorAll('[role="dialog"],[data-ui="modal"],.incoming-call-bar,[data-state="generating"]')].some(e=>e.getClientRects().length))
     return "正在等待弹窗关闭、通话或生成结束。";
   if([...document.querySelectorAll<HTMLMediaElement>("audio,video")].some(m=>!m.paused && !m.ended && !(m.muted && m.loop)))
@@ -49,8 +49,12 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
   useEffect(()=>{
     if(!enabled()){
       try{
-        if(localStorage.getItem("float.link.manualHint.v5")==="1" && !localStorage.getItem("float.link.parked.v1"))
-          setBadge({text:"本机可聊 · 手动接续",color:"#376269"});
+        if(localStorage.getItem("float.link.manualHint.v5")==="1" && !localStorage.getItem("float.link.parked.v1")){
+            const at=Number(localStorage.getItem("float.link.at.v3"));
+            const manual=localStorage.getItem("float.link.manual.v6")==="1";
+            const saved=manual && at>0 && Number.isFinite(at);
+            setBadge({text:"本机可聊 · "+(saved?"上次手动保存 "+receiptTime(at):"手动接续"),color:"#376269"});
+          }
       }catch{}
       return;
     }
@@ -76,15 +80,16 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       if(!navigator.onLine)next={text:"已离线 · 等联网后保存",color:"#915500"};
       else if(saving)next={text:"本机可聊 · 正在保存",color:"#175ea1"};
       else if(failed)next={text:"本机可聊 · 保存未确认 · 点此重试",color:"#ae3434",retry:true};
-      else if(!at || !Number.isFinite(at) || pendingView || interrupted)
+      else if(!at || !Number.isFinite(at))
         next={text:"本机可聊 · 等待自动保存",color:"#376269"};
-      else next={text:"本机可聊 · 上次保存 "+receiptTime(at),color:"#16654c"};
+      else if(pendingView || interrupted || dirty)next={text:"本机可聊 · 待保存 · 上次 "+receiptTime(at),color:"#376269"};
+      else next={text:"本机可聊 · 已保存 "+receiptTime(at),color:"#16654c"};
       setBadge(old=>old?.text===next.text?old:next);
     }
-    let editing=false;
+    let composing=false, lastEdit=0;
     function schedule(ms=12000){
       clearTimeout(timer);
-      if(!disposed && !document.hidden && dirty)timer=window.setTimeout(()=>void start(false),ms);
+      if(!disposed && !document.hidden && dirty)timer=window.setTimeout(()=>{timer=0;void start(false);},ms);
     }
     function changed(event:Event){
       // Don't render in response to typing or tapping. Publish when returning to the desktop.
@@ -93,18 +98,17 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
         refresh();
       }
       if(!dirty){dirty=true;job?.postMessage({cancel:true});}
-      // Avoid tearing down and recreating a timer twice per character.
-      // Don't depend on blur alone: removed fields can miss focusout.
-      if(event.type==="focusout")editing=false;
-      if((event.type==="input" || event.type==="keydown" || event.type==="focusin")
-        && event.target instanceof HTMLTextAreaElement){
-        if(editing)return;
-        editing=true;
+      // Use the trailing edge of the last edit, even if the keyboard stays open.
+      if(event.type==="compositionstart")composing=true;
+      if(event.type==="compositionend" || event.type==="focusout" || event.type==="float-view-change")composing=false;
+      if(event.target instanceof HTMLTextAreaElement && (event.type==="input" || event.type==="keydown")){
+        lastEdit=Date.now();
+        if(timer)return;
       }
       schedule();
     }
     function visible(){
-      if(document.hidden){clearTimeout(timer);void start(true);}
+      if(document.hidden){clearTimeout(timer);timer=0;void start(true);}
       else {refresh();schedule();}
     }
     function online(){refresh();changed(new Event("online"));}
@@ -116,7 +120,10 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
     async function start(leaving:boolean){
       const {blocked,app,eligible}=active.current;
       if(running || !dirty || disposed || !enabled())return;
-      const reason=blocked?"等待通话、桌面编辑或插件任务结束。":(app && !eligible && !leaving)?"回到 Float 桌面后再保存。":blockedBy(leaving);
+      if(!leaving && Date.now()-lastEdit<12000){schedule(12000-(Date.now()-lastEdit));return;}
+      const idleComposer=()=>!composing && (app==="chat" || app==="story") &&
+        !!document.activeElement?.matches(".chat-input-bar textarea.chat-input-textarea,.story-composer textarea");
+      const reason=blocked?"等待通话、桌面编辑或插件任务结束。":(app && !eligible && !leaving)?"回到 Float 桌面后再保存。":blockedBy(leaving,idleComposer());
       if(reason){note(reason);refresh();schedule();return;}
       if(!leaving && Date.now()-last<45000){schedule(45000-(Date.now()-last));return;}
       running=true;
@@ -128,7 +135,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
           const tabs=(await navigator.locks.query?.())?.held?.filter(l=>l.name==="float-live-v2");
           if(disposed || !enabled())return;
           if(tabs && tabs.length>1){note("本机有多个 Float 窗口，请只留一个。");return;}
-          if(active.current.blocked || blockedBy(leaving))return;
+          if(active.current.blocked || (!leaving && Date.now()-lastEdit<12000) || blockedBy(leaving,idleComposer()))return;
           note("上次尝试保存时还未完成。请留在桌面稍候，或点「立即保存进度」。");
           const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
           dirty=false;saving=true;refresh();
@@ -160,7 +167,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
         clearTimeout(deadline);job?.terminate();job=undefined;running=false;saving=false;refresh();schedule();
       }
     }
-    const events=["input","keydown","focusin","focusout","pointerdown","wheel","float-view-change"];
+    const events=["compositionstart","compositionend","input","keydown","focusin","focusout","pointerdown","wheel","float-view-change"];
     events.forEach(e=>document.addEventListener(e,changed,true));
     document.addEventListener("visibilitychange",visible);
     window.addEventListener("online",online);
