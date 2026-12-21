@@ -14,6 +14,7 @@ import {
 } from "./moments-storage";
 import { loadChatContacts, loadChatSessions, loadChatMessages, createOrGetSession, addChatContact } from "./chat-storage";
 import { parseAndSaveResponse } from "./follow-up-service";
+import { resolveChatScopeUserIdentity } from "./chat-scope-storage";
 import { loadCharacters } from "./character-storage";
 import { clearRequestsForCharacter, dispatchFriendRequestUpdated } from "./friend-request-storage";
 import { sendBrowserNotification } from "./browser-notification";
@@ -289,7 +290,8 @@ function resolveActionCharacterName(action: ActionTag, context: ActionContext): 
 async function dispatchMomentsPost(action: ActionTag, context: ActionContext): Promise<void> {
     // Re-wrap content in [朋友圈]...[/朋友圈] so parseMomentPostResponse can parse it
     const wrapped = `[朋友圈]${action.content}[/朋友圈]`;
-    const parsed = parseMomentPostResponse(wrapped, undefined, resolveActionCharacterName(action, context));
+    const identity = resolveChatScopeUserIdentity(context.characterId, "chat");
+    const parsed = parseMomentPostResponse(wrapped, identity?.name, resolveActionCharacterName(action, context));
     if (!parsed) {
         console.warn("[ActionParser] Failed to parse moments post content");
         return;
@@ -317,8 +319,10 @@ async function dispatchMomentsPost(action: ActionTag, context: ActionContext): P
         photoDescription: parsed.photoDescription,
         photoUseReferenceImage: parsed.photoUseReferenceImage === true,
         photoNoPeople: parsed.photoNoPeople,
+        ...(parsed.photoUseUserReferenceImage && identity?.id ? { userIdentityId: identity.id } : {}),
         photoUseUserReferenceImage: parsed.photoUseUserReferenceImage === true,
-        photoGenerationStatus: parsed.photoDescription ? "pending" : undefined,
+        photoGenerationStatus: parsed.confirmSubjects ? "failed" : parsed.photoDescription ? "pending" : undefined,
+        photoGenerationError: parsed.confirmSubjects ? "请确认出镜人物和参考图。" : undefined,
         visibility,
     });
     if (!post) {
@@ -326,7 +330,7 @@ async function dispatchMomentsPost(action: ActionTag, context: ActionContext): P
         return;
     }
 
-    if (parsed.photoDescription) {
+    if (parsed.photoDescription && !parsed.confirmSubjects) {
         attachMomentPhotoInBackground(post.id, parsed.photoDescription, context.characterId, parsed.photoUseReferenceImage === true, parsed.photoUseUserReferenceImage === true, context.signal);
     }
 
