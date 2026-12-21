@@ -36,7 +36,17 @@ export type MomentLike = {
     createdAt: string;
 };
 
+// Stored with its source comment. No duplicate transcript or permanent dossier.
+export type FamiliarFace = {
+    scope: string;
+    tie: string;
+    voice: string;
+    recent: string;
+    attitude: string;
+};
+
 export type MomentComment = {
+    face?: FamiliarFace;
     id: string;                     // "mc_timestamp_random"
     postId: string;
     authorType: "user" | "character" | "npc";

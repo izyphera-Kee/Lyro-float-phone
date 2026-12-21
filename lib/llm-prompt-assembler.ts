@@ -17,6 +17,7 @@ import { stripStateAndInnerForPrompt } from "./prompt-sanitizer";
 import { formatPromptTimestamp, getPromptTimestampOptionsForTimeContext, resolvePromptTimeAware, type PromptTimestampOptions } from "./prompt-time";
 import { loadMomentPosts } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
+import { knownFriends } from "./familiar-faces";
 import { pathContext, readPaths, visibleNews } from "./life-path";
 import { formatCharacterRelationsForPrompt, getCharacterWorldGroup } from "./character-world-storage";
 import { buildCharacterTimeContext, buildGroupTimeContext, type CharacterTimeContext } from "./character-time";
@@ -1155,6 +1156,10 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
     const ownMoment = appId === "moments" && !activeTags.some(t => t === "npc" || t === "npc_reply");
     if (personalScene || ownMoment) {
         const life = readPaths();
+        if (life.familiar) {
+            const friends = knownFriends(character.id, input.userIdentity?.id);
+            if (friends) finalPayload.push({role:"system",content:friends,_debugMeta:{marker:"familiar_faces"}});
+        }
         if (life.peers || life.people.some(p => p.id === character.id)) {
             const world = getCharacterWorldGroup(character.id);
             const note = pathContext(life.people.find(p => p.id === character.id && p.world === world?.id));
