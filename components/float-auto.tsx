@@ -29,6 +29,19 @@ function note(value:string){
   }catch{}
 }
 
+// Never render raw storage contents or treat an unacknowledged upload as saved.
+function issueLabel(reason:string|null){
+  switch(reason){
+    case "本机空间不足。":return "本机空间不足";
+    case "连接或保存中断，请检查网络。":return "连接中断";
+    case "本机还有记录没有写完。":return "本机写入中";
+    case "变化太多，请保留原机并使用常规备份。":return "变化过大，请另存完整备份";
+    case "本机有模块尚未初始化。":return "本机模块未就绪";
+    case "正在等待云备份或恢复完成。":return "其他备份进行中";
+    case "本机有多个 Float 窗口，请只留一个。":return "请只留一个 Float 窗口";
+    default:return "保存未确认";
+  }
+}
 type Badge = { text:string; color:string; retry?:boolean };
 function receiptTime(at:number){
   const date=new Date(at);
@@ -67,6 +80,12 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
     void navigator.locks.request("float-live-v2",{mode:"shared"},()=>live).catch(()=>{});
     let timer=0,deadline=0,last=0,dirty=true,disposed=false,running=false;
     let job:Worker|undefined;
+    let settleJob:(()=>void)|undefined;
+    // One early retry for an interrupted save. Never retry continuously on
+    // visibility changes. Keep the normal cooldown after a second failure.
+    let earlyUsed=false, recover=false;
+    const recoverable=(reason:string|null)=>reason!=="本机空间不足。" && reason!=="变化太多，请保留原机并使用常规备份。";
+    try{ recover=localStorage.getItem("float.link.error.v3")==="1" && recoverable(localStorage.getItem("float.link.note.v4")); }catch{}
     // Display only confirmed receipt metadata, never the pairing code or message content.
     let saving=false, pendingView=false;
     function refresh(){
@@ -74,13 +93,16 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       if(!enabled()){setBadge(null);return;}
       const at=Number(localStorage.getItem("float.link.at.v3"));
       const failed=localStorage.getItem("float.link.error.v3")==="1";
-      const interrupted=!!localStorage.getItem("float.link.note.v4");
+      const interrupted=localStorage.getItem("float.link.note.v4");
       // Skipped items describe the transfer, not chat availability. Keep them on the handoff page.
       let next:Badge;
       if(!navigator.onLine)next={text:"已离线 · 等联网后保存",color:"#915500"};
       else if(saving)next={text:"本机可聊 · 正在保存",color:"#175ea1"};
-      else if(failed)next={text:"本机可聊 · 保存未确认 · 点此重试",color:"#ae3434",retry:true};
-      else if(!at || !Number.isFinite(at))
+      else if(failed){
+        const prior=at>0 && Number.isFinite(at)?"上次已存 "+receiptTime(at):"尚无已确认保存";
+        next={text:prior+" · "+issueLabel(interrupted)+(recover?" · 待重试":" · 点此重试"),color:"#995400",retry:true};
+      }
+      else if(!at || at<0 || !Number.isFinite(at))
         next={text:"本机可聊 · 等待自动保存",color:"#376269"};
       else if(pendingView || interrupted || dirty)next={text:"本机可聊 · 待保存 · 上次 "+receiptTime(at),color:"#376269"};
       else next={text:"本机可聊 · 已保存 "+receiptTime(at),color:"#16654c"};
@@ -107,6 +129,10 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       }
       schedule();
     }
+    function ownerReady(){
+      refresh();
+      if(recover && !running && !document.hidden && !disposed && dirty)schedule(2000);
+    }
     function visible(){
       if(document.hidden){clearTimeout(timer);timer=0;void start(true);}
       else {refresh();schedule();}
@@ -114,7 +140,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
     function online(){refresh();changed(new Event("online"));}
     retry.current=()=>{
       if(running || disposed || active.current.app || active.current.blocked)return;
-      dirty=true;last=0;clearTimeout(timer);
+      dirty=true;last=0;clearTimeout(timer);timer=0;
       void start(false);
     };
     async function start(leaving:boolean){
@@ -125,7 +151,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
         !!document.activeElement?.matches(".chat-input-bar textarea.chat-input-textarea,.story-composer textarea");
       const reason=blocked?"等待通话、桌面编辑或插件任务结束。":(app && !eligible && !leaving)?"回到 Float 桌面后再保存。":blockedBy(leaving,idleComposer());
       if(reason){note(reason);refresh();schedule();return;}
-      if(!leaving && Date.now()-last<45000){schedule(45000-(Date.now()-last));return;}
+      if(!leaving && !recover && Date.now()-last<45000){schedule(45000-(Date.now()-last));return;}
       running=true;
       let reasonIfFailed="自动保存未确认，请点「立即保存进度」核对。";
       try{
@@ -135,48 +161,61 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
           const tabs=(await navigator.locks.query?.())?.held?.filter(l=>l.name==="float-live-v2");
           if(disposed || !enabled())return;
           if(tabs && tabs.length>1){note("本机有多个 Float 窗口，请只留一个。");return;}
-          if(active.current.blocked || (!leaving && Date.now()-lastEdit<12000) || blockedBy(leaving,idleComposer()))return;
+          // A lock requested while hiding can arrive after the page resumed.
+          // Re-evaluate under foreground rules instead of starting a stale job.
+          if(leaving !== document.hidden || active.current.app!==app || active.current.blocked || (!leaving && Date.now()-lastEdit<12000) || blockedBy(leaving,idleComposer()))return;
           note("上次尝试保存时还未完成。请留在桌面稍候，或点「立即保存进度」。");
           const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
+          if(recover){earlyUsed=true;recover=false;}
           dirty=false;saving=true;refresh();
           const w=new Worker("/float-idle.mjs?v=43",{type:"module"});job=w;
           type Result={away?:boolean;failed?:boolean;reason?:string;retry?:boolean;at?:number;omitted?:number;reasons?:Record<string,number>};
           const result=await new Promise<Result>(done=>{
+            settleJob=()=>done({retry:true});
             w.onmessage=e=>done(e.data);
             w.onerror=()=>done({failed:true});
             deadline=window.setTimeout(()=>done({failed:true}),120000);
             w.postMessage({pending});
           });
           if(disposed)return;
-          if(result.away){localStorage.setItem("float.link.parked.v1","1");location.replace("/?review=local");return;}
+          if(result.away){
+            localStorage.setItem("float.link.parked.v1","1");
+            if(window.dispatchEvent(new Event("float-owner-away",{cancelable:true})))location.replace("/?review=local");
+            return;
+          }
           if(result.retry){dirty=true;note('有新操作或其他任务，空闲后再试。');return;}
           if(result.reason)reasonIfFailed=result.reason;
-          if(!result.at || result.failed)throw Error("save");
+          if(!result.at || !Number.isFinite(result.at) || result.at<=0 || result.failed)throw Error("save");
           last=Date.now();note("");
           localStorage.setItem("float.link.at.v3",String(result.at));
           localStorage.setItem("float.link.omit.v3",String(result.omitted||0));
           localStorage.setItem("float.link.counts.v4",JSON.stringify(result.reasons||{}));
           localStorage.removeItem("float.link.error.v3");
-          pendingView=dirty;
+          earlyUsed=false;recover=false;pendingView=dirty;
         });
       }catch{
+        if(disposed)return;
         dirty=true;last=Date.now();note(reasonIfFailed);
+        recover=!earlyUsed && recoverable(reasonIfFailed);
         try{localStorage.setItem("float.link.error.v3","1");}catch{}
 
       }finally{
-        clearTimeout(deadline);job?.terminate();job=undefined;running=false;saving=false;refresh();schedule();
+        clearTimeout(deadline);settleJob=undefined;job?.terminate();job=undefined;running=false;saving=false;refresh();
+        schedule(recover?3000:12000);
       }
     }
     const events=["compositionstart","compositionend","input","keydown","focusin","focusout","pointerdown","wheel","float-view-change"];
     events.forEach(e=>document.addEventListener(e,changed,true));
+    document.addEventListener("float-owner-ready",ownerReady);
     document.addEventListener("visibilitychange",visible);
     window.addEventListener("online",online);
     window.addEventListener("offline",refresh);
     refresh();
-    schedule();
+    schedule(recover?3000:12000);
     return ()=>{
-      disposed=true;resolve();clearTimeout(timer);retry.current=null;job?.terminate();clearTimeout(deadline);
+      disposed=true;resolve();clearTimeout(timer);retry.current=null;settleJob?.();job?.terminate();clearTimeout(deadline);
       events.forEach(e=>document.removeEventListener(e,changed,true));
+      document.removeEventListener("float-owner-ready",ownerReady);
       document.removeEventListener("visibilitychange",visible);
       window.removeEventListener("online",online);
       window.removeEventListener("offline",refresh);

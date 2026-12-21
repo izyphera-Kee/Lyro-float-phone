@@ -3549,7 +3549,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     itemId: string,
     page: DragPageKey
   ) {
-    if (shouldBypassDesktopItemPointerCapture(e.target)) return;
+    // Let the desktop receive horizontal swipe events during a resume check,
+    // without starting a long press, a drag or an edit.
+    if (document.querySelector("[data-progress-check]") || shouldBypassDesktopItemPointerCapture(e.target)) return;
 
     let el = e.currentTarget as HTMLElement;
     // For widgets wrapped in display:contents div, target the widget-glass element
@@ -5173,6 +5175,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                                   key={memberId}
                                   type="button"
                                   className="folder-app"
+                                  data-folder-app={memberId}
                                   onClick={() => { setOpenFolderId(null); openApp(memberId); }}
                                   onPointerDown={(e) => handleFolderIconPointerDown(e, memberId)}
                                   onPointerMove={handleFolderIconPointerMove}
