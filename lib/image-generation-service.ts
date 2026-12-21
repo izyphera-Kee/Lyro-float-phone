@@ -10,7 +10,8 @@ import { throwIfAborted } from "./abort-utils";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { sha256TextHex } from "./sha256-stream";
 import { faceCropPixels, type FaceCrop } from "./face-crop";
-import { descriptionNeedsUserReference } from "./image-reference-selection";
+import { loadCharacters } from "./character-storage";
+import { descriptionNeedsUserReference, photoSubjects } from "./image-reference-selection";
 import { cleanImageBase64, extractGeneratedImage, readImageStreamResult } from "./image-generation-response";
 import {
   NOVELAI_COMMON_MODELS,
@@ -156,29 +157,33 @@ function loadDataUrlImage(dataUrl: string): Promise<HTMLImageElement> {
 async function normalizeReferenceImageForEdit(
   dataUrl: string,
   crop?: FaceCrop,
+  required = false,
 ): Promise<string> {
-  if (!crop && dataUrlMimeType(dataUrl) === "image/png") return dataUrl;
+  if (!required && !crop && dataUrlMimeType(dataUrl) === "image/png") return dataUrl;
   if (typeof document === "undefined") return dataUrl;
 
   try {
     const image = await loadDataUrlImage(dataUrl);
     const width = image.naturalWidth || image.width;
     const height = image.naturalHeight || image.height;
-    if (!width || !height) return dataUrl;
+    if (!width || !height) throw new Error();
 
     const canvas = document.createElement("canvas");
     const region = crop ? faceCropPixels(crop, width, height) : { x: 0, y: 0, width, height };
     canvas.width = region.width;
     canvas.height = region.height;
     const context = canvas.getContext("2d");
-    if (!context) return dataUrl;
+    if (!context) throw new Error();
     if (crop) {
       context.drawImage(image, region.x, region.y, region.width, region.height, 0, 0, region.width, region.height);
     } else {
       context.drawImage(image, 0, 0, width, height);
     }
-    return canvas.toDataURL("image/png");
+    const result = canvas.toDataURL("image/png");
+    if (result === "data:,") throw new Error();
+    return result;
   } catch {
+    if (required) throw new Error("参考图解码或裁剪失败，请检查原图。");
     return dataUrl;
   }
 }
@@ -226,7 +231,9 @@ async function combineReferenceImagesForEdit(
       context.textBaseline = "middle";
       context.fillText(item.label, x + cell / 2, y + cell + labelHeight / 2, cell - 24);
     });
-    return canvas.toDataURL("image/png");
+    const result = canvas.toDataURL("image/png");
+    if (result === "data:,") throw new Error();
+    return result;
   } catch {
     if (requireAll) throw new Error("参考图读取或合成失败，请检查各角色图片，或选择纯文字生图。");
     return references[0].dataUrl;
@@ -782,9 +789,20 @@ export async function generateImageFromConfiguredApi(params: {
       ? "【构图要求】只画画面描述明确要求出镜的人，不要根据拍摄者、发帖者、文案或风格预设添加任何人；人物未被明确要求出镜时只画景物。"
       : "";
 
+  const social = ["moments", "chat", "checkphone"].includes(params.appId || "")
+    && !params.explicitReferenceImage && !params.explicitReferenceImages?.length;
+  const identityId = selection ? selection.identity?.id : resolveGenerationUserIdentityId(params.characterId, params.appId);
+  const userIdentity = selection ? selection.identity : identityId ? loadUserIdentities().find(identity => identity.id === identityId) : undefined;
+  const userReference = identityId ? settings.userReferences?.[identityId] : undefined;
+  const includeUserReference = selection?.user ?? params.includeUserReferenceImage ?? descriptionNeedsUserReference(description, userIdentity?.name);
+  const requireUser = selection?.user ?? (social && includeUserReference);
+  const userOnly = social && params.appId === "chat" && includeUserReference && params.includeUserReferenceImage === undefined
+    && !photoSubjects(description, loadCharacters().find(c => c.id === params.characterId)?.name, userIdentity?.name).character;
+  const wantsCharacter = selection?.character ?? (params.useReferenceImage === true && !userOnly);
+  const requireCharacter = selection?.character ?? (social && wantsCharacter);
   // NovelAI 模式
   if (settings.provider === "novelai") {
-    if (params.explicitReferenceImage || params.explicitReferenceImages?.length || (selection && (selection.character || selection.user))) {
+    if (params.explicitReferenceImage || params.explicitReferenceImages?.length || requireCharacter || requireUser) {
       throw new Error("当前 NovelAI 生图方式无法使用参考图，请改选文字生图。");
     }
     const naiApiKey = settings.novelai?.apiKey?.trim();
@@ -863,9 +881,16 @@ export async function generateImageFromConfiguredApi(params: {
   if (!openaiSettings.apiKey.trim() || !openaiSettings.baseUrl.trim() || !openaiSettings.model.trim()) return null;
 
   const reference = params.characterId ? settings.characterReferences?.[params.characterId] : undefined;
-  // 「非自拍不使用参考图」开关已从生图设置页删除：参考图启用后始终参与生成
+  async function readFace(id: string, label: string, required: boolean) {
+    const read = getChatImageFromIndexedDB(id);
+    const raw = await (required ? read.catch(() => null) : read);
+    if (required && !raw) throw new Error(label + "在这台设备上暂时读不到，请检查原图后重试。");
+    return raw;
+  }
+  if (requireCharacter && !reference?.assetId) throw new Error("角色参考图未设置，请检查角色的生图设置。");
+  if (requireCharacter && reference?.enabled === false) throw new Error("角色参考图已停用，请先启用。");
   const shouldUseReference = Boolean(
-    (selection?.character ?? params.useReferenceImage)
+    wantsCharacter
     && reference?.assetId
     && reference.enabled !== false,
   );
@@ -877,36 +902,31 @@ export async function generateImageFromConfiguredApi(params: {
     referenceInputs.push({ ...reference, dataUrl: await normalizeReferenceImageForEdit(reference.dataUrl) });
   }
   if (shouldUseReference && reference?.assetId) {
-    const raw = await getChatImageFromIndexedDB(reference.assetId);
+    const raw = await readFace(reference.assetId, "角色参考图", requireCharacter);
     if (raw) referenceInputs.push({
-      dataUrl: await normalizeReferenceImageForEdit(raw, reference.faceCrop),
+      dataUrl: await normalizeReferenceImageForEdit(raw, reference.faceCrop, requireCharacter),
       label: "角色参考",
     });
   }
-  if (selection?.character && referenceInputs.length === 0) throw new Error("角色参考图未设置、未启用或无法读取。");
-  const activeAnchors = selection ? [] : (reference?.anchors || []).filter(anchor => anchor.enabled !== false);
+  const activeAnchors = selection || (social && !shouldUseReference) ? [] : (reference?.anchors || []).filter(anchor => anchor.enabled !== false);
   for (const anchor of activeAnchors) {
     if (!anchor.assetId) continue;
     const raw = await getChatImageFromIndexedDB(anchor.assetId);
     if (raw) referenceInputs.push({ dataUrl: raw, label: `锚点：${anchor.name || "特征"}` });
   }
-  const identityId = selection ? selection.identity?.id : resolveGenerationUserIdentityId(params.characterId, params.appId);
-  const userIdentity = selection ? selection.identity : identityId ? loadUserIdentities().find(identity => identity.id === identityId) : undefined;
-  const userReference = identityId ? settings.userReferences?.[identityId] : undefined;
-  const includeUserReference = selection?.user ?? params.includeUserReferenceImage ?? descriptionNeedsUserReference(description, userIdentity?.name);
-  const beforeUser = referenceInputs.length;
+  if (requireUser && !userReference?.assetId) throw new Error("用户参考图未设置，请检查对应身份的生图设置。");
+  if (requireUser && userReference?.enabled === false) throw new Error("用户参考图已停用，请先启用。");
   if (includeUserReference && userReference?.assetId && userReference.enabled !== false) {
-    const raw = await getChatImageFromIndexedDB(userReference.assetId);
+    const raw = await readFace(userReference.assetId, "用户参考图", requireUser);
     if (raw) referenceInputs.push({
-      dataUrl: await normalizeReferenceImageForEdit(raw, userReference.faceCrop),
+      dataUrl: await normalizeReferenceImageForEdit(raw, userReference.faceCrop, requireUser),
       label: `用户参考：${userIdentity?.name || "用户"}`,
     });
   }
   throwIfAborted(params.signal);
-  if (selection?.user && referenceInputs.length === beforeUser) throw new Error("当前用户参考图未设置、未启用或无法读取。");
-  const referenceImageDataUrl = await combineReferenceImagesForEdit(referenceInputs, Boolean(selection || params.explicitReferenceImages?.length));
+  const referenceImageDataUrl = await combineReferenceImagesForEdit(referenceInputs, Boolean(social || selection || params.explicitReferenceImages?.length));
   throwIfAborted(params.signal);
-  const characterPrompt = !selection || selection.character ? reference?.featurePrompt?.trim() || "" : "";
+  const characterPrompt = (selection?.character ?? (!social || shouldUseReference)) ? reference?.featurePrompt?.trim() || "" : "";
   const anchorsPrompt = activeAnchors
     .filter(anchor => anchor.description.trim())
     .map(anchor => `${anchor.name || "特征"}：${anchor.description.trim()}`)
@@ -914,11 +934,12 @@ export async function generateImageFromConfiguredApi(params: {
   const userPrompt = includeUserReference && userIdentity
     ? `【用户身份参考】${userIdentity.name}${userIdentity.gender && userIdentity.gender !== "保密" ? `，${userIdentity.gender}` : ""}。${params.composition === "explicit-people"
       ? "只用于描述中出镜的用户，不因此添加其他人物。"
-      : "合照中必须保持用户与角色是两个不同人物，不得混脸。"}`
+      : userOnly ? "画面只按描述还原用户，不添加发图角色。" : "合照中必须保持用户与角色是两个不同人物，不得混脸。"}`
     : "";
   const prompt = mergePrompt(mergePrompt(
     [
       description,
+      social && referenceInputs.length ? "【人物身份优先】角色与用户分别匹配对应参考图。保留各自的性别表现、脸型、五官比例和辨识特征。风格预设不得改变身份或增加人物，拍摄者不默认出镜。" : "",
       characterPrompt ? `【角色固定外观】${characterPrompt}` : "",
       anchorsPrompt ? `【角色特定锚点】${anchorsPrompt}` : "",
       userPrompt,
@@ -964,8 +985,8 @@ export function hasCharacterReferenceImage(characterId?: string): boolean {
   return Boolean(ref?.assetId);
 }
 
-export function hasUserReferenceImage(characterId?: string, appId = "chat"): boolean {
-  const identityId = resolveGenerationUserIdentityId(characterId, appId);
+export function hasUserReferenceImage(characterId?: string, appId = "chat", selectedId?: string): boolean {
+  const identityId = selectedId || resolveGenerationUserIdentityId(characterId, appId);
   if (!identityId) return false;
   const ref = loadImageGenerationSettings().userReferences?.[identityId];
   return Boolean(ref?.assetId && ref.enabled !== false);
