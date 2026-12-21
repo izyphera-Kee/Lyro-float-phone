@@ -4,6 +4,7 @@
 // Prompts are assembled through the shared assemblePromptPayload() pipeline,
 // ensuring full character settings, world books, long-term memory, and user persona.
 
+import { lifeBusy, replyToNeighbor, runCircle, scheduleCircle, tickLife } from "./life-engine";
 import { loadCharacters } from "./character-storage";
 import { loadChatContacts } from "./chat-storage";
 import type { Character } from "./character-types";
@@ -376,8 +377,7 @@ async function triggerAIPost(characterId: string): Promise<void> {
             .catch(err => console.warn("[Moments] Summarization check failed:", err));
 
         dispatchMomentsUpdated();
-        // Character's post → NPC reactions (not other main characters)
-        generateNPCReactions(post, character);
+        onCharacterPost(post);
 
     } finally {
         isGenerating = false;
@@ -387,21 +387,20 @@ async function triggerAIPost(characterId: string): Promise<void> {
 /** Called when user publishes a post — trigger AI reactions. */
 export function onUserPost(post: MomentPost): void {
     triggerAIReactionsForPost(post, "user");
+    scheduleCircle(post);
 }
 
 // ── NPC Reactions (for character posts) ──
 
-function generateNPCReactions(
-    post: MomentPost,
-    _character: Character,
-): void {
+export function onCharacterPost(post: MomentPost): void {
+    scheduleCircle(post);
     // Persist task to localStorage — survives refresh.
     const cfg = loadMomentsConfig();
     const delay = (cfg.npcReactionDelayMin + Math.random() * cfg.npcReactionDelayMin) * 60 * 1000;
     addPendingReaction({
         type: "npc_reaction",
         postId: post.id,
-        characterId: _character.id,
+        characterId: post.authorId,
         fireAt: Date.now() + delay,
     });
 }
@@ -420,6 +419,7 @@ async function buildNPCReactionMessages(
     const llmMessages = assemblePromptPayload(input);
 
     llmMessages.push(await buildMomentSnapshotMessage(post, character.id, apiConfig, "npc_reaction_post"));
+    llmMessages.push({role:"user",content:"只写普通熟人的互动，偶尔有新人。根据公开动态里的细节现写，口吻有区别，不冒充任何主角或用户，不泄露私聊。沿用原点赞和评论格式。"});
 
     return {
         messages: llmMessages,
@@ -514,6 +514,9 @@ async function generateNPCReactionsViaLLM(
         return isMomentRealCharacterAllowedForPost(post, actor.authorId, character.id);
     };
 
+    // Never allow a generated neighbor to impersonate a player or a real contact.
+    const validNeighbor = (name: string) => normalizeIdentityName(name) !== normalizeIdentityName(userDisplayName)
+        && !findCharacterByName(name);
     // Parse NPC likes
     const likeMatch = responseText.match(/\[NPC点赞\]\s*([\s\S]*?)\s*\[\/NPC点赞\]/);
     if (likeMatch) {
@@ -522,6 +525,7 @@ async function generateNPCReactionsViaLLM(
         const p = posts.find(pp => pp.id === post.id);
         if (p) {
             for (const name of likeNames) {
+                if (!validNeighbor(name)) continue;
                 const { actor } = resolveGeneratedMomentActor(name, "npc_like");
                 if (!isGeneratedActorAllowed(actor)) continue;
                 if (hasSameLike(p.likes, actor)) continue;
@@ -628,7 +632,7 @@ async function generateNPCReactionsViaLLM(
                 const name = replyMatch[1].trim();
                 const replyToName = replyMatch[2].trim();
                 const content = replyMatch[3].trim();
-                if (!name || !content) continue;
+                if (!name || !content || !validNeighbor(name)) continue;
                 const { actor, displayName } = resolveGeneratedMomentActor(name, "npc");
                 if (!isGeneratedActorAllowed(actor)) continue;
 
@@ -660,7 +664,7 @@ async function generateNPCReactionsViaLLM(
 
             const name = line.slice(0, idx).trim();
             let content = line.slice(idx + 1).trim();
-            if (!name || !content) continue;
+            if (!name || !content || !validNeighbor(name)) continue;
             const { actor, displayName } = resolveGeneratedMomentActor(name, "npc");
             if (!isGeneratedActorAllowed(actor)) continue;
 
@@ -1109,8 +1113,6 @@ function triggerNpcReplyIfNeeded(
 ): void {
     if (newComment.authorType !== "user") return;
     if (newComment.replyToAuthorType !== "npc") return;
-    if (post.authorType !== "character") return;
-
     const allComments = loadMomentComments(post.id);
     const parentComment = newComment.replyToCommentId
         ? allComments.find(comment => comment.id === newComment.replyToCommentId)
@@ -1119,6 +1121,10 @@ function triggerNpcReplyIfNeeded(
         ? parentComment.authorName
         : newComment.replyToAuthorName;
     if (!targetNpcName) return;
+    if (post.authorType === "user") {
+        replyToNeighbor(post, newComment.id, targetNpcName);
+        return;
+    }
 
     addPendingReaction({
         type: "npc_reply",
@@ -1434,7 +1440,7 @@ function stopReactionPoll() {
 }
 
 function pollPendingReactions() {
-    // Check scheduled posts
+    // Prefer existing work. New circle calls wait while typing or generating.
     pollScheduledPosts();
 
     // Check pending reaction tasks
@@ -1442,12 +1448,20 @@ function pollPendingReactions() {
     const tasks = loadPendingReactions();
     for (const task of tasks) {
         if (task.fireAt > now || firingSet.has(task.id)) continue;
+        if (task.type === "circle") {
+            if (lifeBusy() || isGenerating || firingSet.size || document.hidden ||
+                document.activeElement?.matches("textarea,input,[contenteditable=true]") ||
+                tasks.some(other => other.type !== "circle" && other.fireAt <= now)) continue;
+            // Claim before starting so failed calls are never billed repeatedly.
+            removePendingReaction(task.id);
+        }
         firingSet.add(task.id);
         executeReactionTask(task)
             .then(() => removePendingReaction(task.id))       // remove only on success
-            .catch(err => console.error("[Moments] Reaction task error, will retry:", err))
+            .catch(err => console.error("[Moments] Reaction task error:", err))
             .finally(() => firingSet.delete(task.id));
     }
+    if (!isGenerating && !firingSet.size) tickLife();
 }
 
 async function executeReactionTask(task: PendingReaction) {
@@ -1459,6 +1473,9 @@ async function executeReactionTask(task: PendingReaction) {
     const isUserPost = post.authorType === "user";
 
     switch (task.type) {
+        case "circle":
+            await runCircle(task, post);
+            break;
         case "npc_reaction": {
             const character = chars.find(c => c.id === task.characterId);
             if (!character) return;
