@@ -23,7 +23,7 @@ import { loadChatScope, resolveChatAccountUserIdentity } from "@/lib/chat-scope-
 import { buildTwoLevelMomentThreads } from "@/lib/moments-comment-threading";
 import { getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
 import { splitBilingualText } from "@/lib/bilingual-text";
-import { isMomentEmptyScene } from "@/lib/moment-photo-generation";
+import { photoChoiceError, photoPlan } from "@/lib/moment-photo-policy";
 import { retryMomentGeneratedPhoto } from "@/lib/generated-image-retry";
 import { hasCharacterReferenceImage, hasUserReferenceImage } from "@/lib/image-generation-service";
 import { GeneratedImageErrorDialog } from "./generated-image-error-dialog";
@@ -54,8 +54,8 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     const [photoNoPeopleDraft, setPhotoNoPeopleDraft] = useState(false);
     const [photoRegenerating, setPhotoRegenerating] = useState(false);
     const characterId = post.authorType === "character" ? post.authorId : undefined;
-    const [hasRef, setHasRef] = useState(() => hasCharacterReferenceImage(characterId));
-    const [hasUserRef, setHasUserRef] = useState(() => hasUserReferenceImage(characterId, "moments", post.userIdentityId));
+    const [hasRef, setHasRef] = useState(false);
+    const [hasUserRef, setHasUserRef] = useState(false);
     const [photoUseReferenceDraft, setPhotoUseReferenceDraft] = useState(post.photoUseReferenceImage === true);
     const [photoUseUserReferenceDraft, setPhotoUseUserReferenceDraft] = useState(post.photoUseUserReferenceImage === true);
     const [showFallbackPreview, setShowFallbackPreview] = useState(false);
@@ -280,7 +280,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     const fallbackPhotoDescription = post.photoDescription && !post.photoUrl
         ? post.photoDescription
         : null;
-    const canRetryPhoto = Boolean(fallbackPhotoDescription) && !photoRegenerating;
+    const canRetryPhoto = Boolean(fallbackPhotoDescription) && post.photoGenerationStatus !== "pending" && !photoRegenerating;
     const photoIdentityId = showPhotoPromptEditor && (post.userIdentityId || loadChatScope().userIdentityId);
     const photoIdentity = showPhotoPromptEditor && (photoIdentityId
         ? loadUserIdentities().find(item => item.id === photoIdentityId)
@@ -294,22 +294,32 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
         setHasRef(latestHasRef);
         setHasUserRef(latestHasUserRef);
         const description = post.photoDescription?.trim() || "";
-        const noPeople = post.photoNoPeople === true || isMomentEmptyScene(description);
+        const identityId=post.userIdentityId || loadChatScope().userIdentityId;
+        const identity=identityId ? loadUserIdentities().find(item=>item.id===identityId) : resolveUserIdentity(characterId,"moments");
+        const plan=photoPlan(description,characterId ? authorName : undefined,identity?.name);
+        const user=post.photoUseUserReferenceImage===true;
+        const character=!!characterId && (post.photoUseReferenceImage===true || (!user && (plan.character || plan.suggestOwner)));
+        const empty=!character && !user && (plan.noPeople || (post.photoNoPeople===true &&
+            photoPlan(description,authorName,identity?.name,"无人空景").noPeople));
         setPhotoPromptDraft(description);
-        setPhotoNoPeopleDraft(noPeople);
-        setPhotoUseReferenceDraft(!noPeople && post.photoUseReferenceImage === true);
-        setPhotoUseUserReferenceDraft(!noPeople && post.photoUseUserReferenceImage === true);
+        setPhotoNoPeopleDraft(empty);
+        setPhotoUseReferenceDraft(character);
+        setPhotoUseUserReferenceDraft(user);
         setPhotoRetryError("");
         setShowPhotoPromptEditor(true);
-    }, [characterId, post.userIdentityId, post.photoDescription, post.photoUseReferenceImage, post.photoUseUserReferenceImage, post.photoNoPeople]);
+    }, [authorName, characterId, post.userIdentityId, post.photoDescription, post.photoUseReferenceImage, post.photoUseUserReferenceImage, post.photoNoPeople]);
     const handleRegeneratePhotoWithPrompt = useCallback(() => {
         const nextDescription = photoPromptDraft.trim();
         if (!nextDescription) {
             setPhotoRetryError("提示词不能为空");
             return;
         }
-        if (isMomentEmptyScene(nextDescription) && (photoUseReferenceDraft || photoUseUserReferenceDraft)) {
-            setPhotoRetryError("提示词要求无人出镜。请修改提示词，或勾选无人空景后再生成。");
+        const problem=photoChoiceError(nextDescription,{
+            character:photoUseReferenceDraft,user:photoUseUserReferenceDraft,noPeople:photoNoPeopleDraft,
+        },characterId ? authorName : undefined,photoIdentity ? photoIdentity.name : undefined);
+        if (problem) {setPhotoRetryError(problem);return;}
+        if ((photoUseReferenceDraft && !hasRef) || (photoUseUserReferenceDraft && !hasUserRef)) {
+            setPhotoRetryError("请先配置并启用对应的参考图。");
             return;
         }
         setShowPhotoPromptEditor(false);
@@ -338,7 +348,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
             .finally(() => {
                 setPhotoRegenerating(false);
             });
-    }, [characterId, onUpdate, photoPromptDraft, photoUseReferenceDraft, photoUseUserReferenceDraft, photoNoPeopleDraft, post]);
+    }, [authorName, photoIdentity, hasRef, hasUserRef, characterId, onUpdate, photoPromptDraft, photoUseReferenceDraft, photoUseUserReferenceDraft, photoNoPeopleDraft, post]);
 
     const favoritePost = useCallback(async (imageOnly = false) => {
         try {
@@ -498,14 +508,15 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                             <textarea
                                 className="ui-textarea feed-post-photo-prompt-textarea"
                                 value={photoPromptDraft}
-                                onChange={e => setPhotoPromptDraft(e.target.value)}
+                                onChange={e => {setPhotoPromptDraft(e.target.value);setPhotoRetryError("");}}
                                 placeholder="输入图片提示词"
                                 disabled={photoRegenerating}
                             />
                             <label className="chat-generated-image-prompt-check">
-                                <input type="checkbox" checked={photoNoPeopleDraft || (isMomentEmptyScene(photoPromptDraft) && !photoUseReferenceDraft && !photoUseUserReferenceDraft)}
-                                    disabled={photoRegenerating || (isMomentEmptyScene(photoPromptDraft) && !photoUseReferenceDraft && !photoUseUserReferenceDraft)}
+                                <input type="checkbox" checked={photoNoPeopleDraft}
+                                    disabled={photoRegenerating}
                                     onChange={event => {
+                                        setPhotoRetryError("");
                                         setPhotoNoPeopleDraft(event.target.checked);
                                         if (event.target.checked) {
                                             setPhotoUseReferenceDraft(false);
@@ -519,8 +530,8 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                     <input
                                         type="checkbox"
                                         checked={photoUseReferenceDraft}
-                                        disabled={photoRegenerating || photoNoPeopleDraft || isMomentEmptyScene(photoPromptDraft)}
-                                        onChange={e => setPhotoUseReferenceDraft(e.target.checked)}
+                                        disabled={photoRegenerating || photoNoPeopleDraft}
+                                        onChange={e => {setPhotoUseReferenceDraft(e.target.checked);setPhotoRetryError("");}}
                                     />
                                     <span>使用角色参考图（{authorName}）{!hasRef && " · 未配置"}</span>
                                 </label>
@@ -532,8 +543,8 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                     <input
                                         type="checkbox"
                                         checked={photoUseUserReferenceDraft}
-                                        disabled={photoRegenerating || photoNoPeopleDraft || isMomentEmptyScene(photoPromptDraft)}
-                                        onChange={e => setPhotoUseUserReferenceDraft(e.target.checked)}
+                                        disabled={photoRegenerating || photoNoPeopleDraft}
+                                        onChange={e => {setPhotoUseUserReferenceDraft(e.target.checked);setPhotoRetryError("");}}
                                     />
                                     <span>使用用户参考图（{photoIdentity ? photoIdentity.name : "我"}）{!hasUserRef && " · 未配置或未启用"}</span>
                                 </label>
@@ -546,10 +557,10 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                             <button className="ui-btn ui-btn-ghost" onClick={() => setShowPhotoPromptEditor(false)}>取消</button>
                             <button
                                 className="ui-btn ui-btn-action"
-                                disabled={photoRegenerating || !photoPromptDraft.trim()}
+                                disabled={photoRegenerating || !photoPromptDraft.trim() || !(photoUseReferenceDraft || photoUseUserReferenceDraft || photoNoPeopleDraft)}
                                 onClick={handleRegeneratePhotoWithPrompt}
                             >
-                                {photoUseReferenceDraft || photoUseUserReferenceDraft ? "生成" : "仅用文字生成"}
+                                {photoNoPeopleDraft ? "生成空景" : photoUseReferenceDraft || photoUseUserReferenceDraft ? "带参考图生成" : "请选择出镜人物"}
                             </button>
                         </div>
                     </div>

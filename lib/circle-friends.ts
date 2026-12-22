@@ -27,6 +27,16 @@ function read(): Book {
     const raw=kvGet(key);
     return raw ? JSON.parse(raw) : {pending:[],ignored:[],friends:[],posts:[]};
 }
+// Render-only snapshots share one parse across cards. Mutators always use read().
+let cached:{raw:string|null; book:Book}|undefined;
+function snapshot() {
+    const raw=kvGet(key);
+    if (!cached || cached.raw!==raw) cached={raw,book:read()};
+    return cached.book;
+}
+export function pendingFriends() {
+    return snapshot().pending.length ? friendView().pending.length : 0;
+}
 function notify() {
     window.dispatchEvent(new Event("moments-updated"));
 }
@@ -38,9 +48,11 @@ function context() {
     const scope=loadChatScope();
     const user=scope.userIdentityId || resolveBoundUserIdentityId();
     const worlds=loadCharacterWorldGroups();
-    const contacts=new Set(loadChatContacts().map(c=>c.characterId));
-    const ids=(world:string)=>(worlds.find(g=>g.id===world)?.memberIds || []).filter(id=>
-        contacts.has(id) && resolveBoundUserIdentityId(id)===user);
+    let contacts:Set<string>|undefined;
+    const ids=(world:string)=>{
+        const active=contacts ??= new Set(loadChatContacts().map(c=>c.characterId));
+        return (worlds.find(g=>g.id===world)?.memberIds || []).filter(id=>active.has(id) && resolveBoundUserIdentityId(id)===user);
+    };
     const visible=(p:Person)=>!scope.chatAccountId && p.user===user && (!scope.worldId || p.world===scope.worldId)
         && worlds.some(g=>g.id===p.world);
     return {user,ids,visible,player:loadUserIdentities().find(u=>u.id===user)?.name || "我"};
@@ -49,20 +61,21 @@ function matches(p:Person,id:string) {
     return p.id===id && context().visible(p);
 }
 function getFriend(id:string) {
-    return read().friends.find(f=>matches(f,id));
+    return snapshot().friends.find(f=>matches(f,id));
 }
 export function friendForPost(post:FriendPost) {
     const {visible}=context();
-    return read().friends.find(f=>token(f)===post.authorId && visible(f));
+    return snapshot().friends.find(f=>token(f)===post.authorId && visible(f));
 }
 export const paused=(id:string)=>!!readPaths().quietFaces?.includes(id);
 export function friendView() {
-    const b=read(), cfg=readPaths();
+    const b=snapshot(), cfg=readPaths();
     if (!b.friends.length && !b.pending.length) return {friends:[],pending:[],posts:[]};
     const {visible}=context();
     const friends=b.friends.filter(visible);
     const pending=cfg.friendRequests && cfg.familiar ? b.pending.filter(p=>visible(p) && !paused(p.id)) : [];
-    return {friends,pending,posts:b.posts.filter(p=>friends.some(f=>token(f)===p.authorId))};
+    const tokens=new Set(friends.map(token));
+    return {friends,pending,posts:b.posts.filter(p=>tokens.has(p.authorId))};
 }
 
 // Use live posts and both ends of a direct reply. Likes, name matches, group-only

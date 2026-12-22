@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { LifeShelf } from "./life-shelf";
+import { memo, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { neighborAvatar } from "./neighbor-avatar";
 import { pathsChanged, readPaths } from "@/lib/life-path";
@@ -8,7 +9,7 @@ import { loadCharacterWorldGroups } from "@/lib/character-world-storage";
 import { quietFace } from "@/lib/familiar-faces";
 import { ask } from "@/lib/life-engine";
 import { changeFriendPost, clearFriendMessages, commentFriend, decideFriend, friendBusy, friendMessages, friendForPost,
-    friendView, inviteFriend, paused, publishFriend, sendFriend, type FriendPost } from "@/lib/circle-friends";
+    friendView, pendingFriends, inviteFriend, paused, publishFriend, sendFriend, type FriendPost } from "@/lib/circle-friends";
 
 const openEvent="float-open-circle-chat";
 function Portrait({name}:{name:string}) {
@@ -61,36 +62,51 @@ function Conversation({id,close}:{id:string;close:()=>void}) {
         </section>
     </div>,document.body);
 }
-export function FriendInbox() {
+export const FriendInbox=memo(function FriendInbox() {
+    const [menu,setMenu]=useState(false);
+    const trigger=useRef<HTMLButtonElement>(null);
+    const close=()=>{setMenu(false);trigger.current?.focus({preventScroll:true});};
     const [,update]=useState(0);
     const [opened,open]=useState("");
     const [notice,report]=useState("");
-    const {friends,pending}=friendView();
-    const cfg=readPaths();
+    const {friends,pending}=menu ? friendView() : {friends:[],pending:[]};
+    const count=menu ? pending.length : pendingFriends();
+    const cfg=menu ? readPaths() : undefined;
     useEffect(()=>{
         const sync=()=>update(x=>x+1);
         const show=(e:Event)=>open((e as CustomEvent<string>).detail);
-        let enabled=!!(readPaths().friendRequests && readPaths().familiar);
+        const on=()=>{const current=readPaths();return !!(current.friendRequests && current.familiar);};
+        let enabled=on();
         const changed=()=>{
             sync();
-            const next=!!(readPaths().friendRequests && readPaths().familiar);
+            const next=on();
             if (next && !enabled) inviteFriend();
             enabled=next;
         };
         window.addEventListener("moments-updated",sync);
         window.addEventListener(openEvent,show);
         window.addEventListener(pathsChanged,changed);
-        inviteFriend();
         return ()=>{
             window.removeEventListener("moments-updated",sync);
             window.removeEventListener(openEvent,show);
             window.removeEventListener(pathsChanged,changed);
         };
     },[]);
-    if (!cfg.friendRequests && !friends.length && !pending.length) return null;
-    const world=(id:string)=>loadCharacterWorldGroups().find(g=>g.id===id)?.name;
-    return <section className="cf-panel">
+    const worlds=menu && (friends.length || pending.length) ? loadCharacterWorldGroups() : [];
+    const world=(id:string)=>worlds.find(g=>g.id===id)?.name;
+    const hasInbox=cfg?.friendRequests || friends.length>0 || pending.length>0;
+    return <>
+        <button ref={trigger} type="button" aria-haspopup="dialog" aria-expanded={menu}
+            aria-label={count ? "朋友圈设置，收到好友申请" : "朋友圈设置"} title="人生轨迹和熟人好友"
+            onClick={()=>setMenu(true)} style={{background:"none",border:0,color:"inherit",width:40,height:42,
+                flexShrink:0,display:"grid",placeItems:"center",position:"relative",padding:0,cursor:"pointer"}}>
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/>
+            </svg>
+            {count>0 && <span style={{position:"absolute",right:3,top:6,width:7,height:7,borderRadius:7,background:"#c76557"}}/>}
+        </button>
         <style>{`
+        .moments-feed-page .page-header-right:has([aria-haspopup="dialog"]){display:flex;align-items:center;justify-content:flex-end;justify-self:end;position:relative;width:84px;min-width:84px;gap:4px;flex-shrink:0}
         .cf-panel,.cf-post,.circle-dm{line-height:1.55;font-size:14px;color:var(--c-text);overflow-wrap:anywhere}
         .cf-panel{margin:0 16px 18px;padding:12px 14px;border-radius:18px;background:rgba(90,142,128,.1)}
         .cf-panel summary{cursor:pointer;padding:6px 0}
@@ -103,33 +119,49 @@ export function FriendInbox() {
         .circle-dm{display:flex;flex-direction:column;padding:16px;max-height:85dvh;overflow:auto;width:min(92vw,420px)}
         .cf-post{padding:10px 16px 18px;margin-bottom:16px;border-bottom:2px solid var(--c-card-border,#eee)}
         `}</style>
-        {pending.map(p=><div key={p.id}>
-            <div className="cf-row"><Portrait name={p.name}/><div><b>{p.name} 想加你为好友</b><small>{world(p.world)} · {p.tie}</small></div></div>
-            <p>{p.reason}</p>
-            <div className="cf-row">
-                <button className="cf-main" onClick={()=>{if(decideFriend(p.id,true)){report("");open(p.id);}else report("公开往来已变化，这次申请已失效。");}}>通过</button>
-                <button onClick={()=>{decideFriend(p.id,false);report("已婉拒，对方不会再来申请。");}}>婉拒</button>
-            </div>
-        </div>)}
-        <details>
-            <summary><b>熟人好友</b>　{friends.length} 位 · 私聊与动态</summary>
-            {!friends.length && <small>通过申请后，点这里就能找到对方。</small>}
-            {friends.map(f=><div key={f.id} style={{borderTop:"1px solid #819c9138",padding:"8px 0"}}>
-                <div className="cf-row"><Portrait name={f.name}/><div style={{flex:1}}><strong>{f.name}</strong>
-                    <small>{world(f.world)} · {f.tie}</small></div><button className="cf-main" onClick={()=>open(f.id)}>私聊</button></div>
-                <div className="cf-row" style={{flexWrap:"wrap"}}>
-                    <button disabled={paused(f.id)||friendBusy(f.id)} onClick={async()=>{
-                        report("正在看看近况…");const error=await publishFriend(f.id,ask);report(error||f.name+" 刚发了一条动态，往下翻翻。");
-                    }}>看看新动态</button>
-                    <button onClick={()=>quietFace(f.id,!paused(f.id))}>{paused(f.id)?"恢复互动":"暂停互动"}</button>
+        {menu && createPortal(<div className="modal-overlay" data-ui="modal" onClick={close}
+            onKeyDown={e=>{if(e.key==="Escape")close();}}>
+            <section className="modal-dialog feed-post-edit-dialog" data-ui="modal-dialog" role="dialog" aria-modal="true"
+                aria-label="朋友圈设置" onClick={e=>e.stopPropagation()} style={{width:"min(92vw,440px)",maxHeight:"78dvh",
+                    padding:0,overflow:"hidden",display:"flex",flexDirection:"column"}}>
+                <header className="cf-row" style={{padding:"4px 18px",justifyContent:"space-between",flexShrink:0}}>
+                    <strong>朋友圈</strong>
+                    <button type="button" autoFocus onClick={close} style={{padding:"10px 6px",color:"inherit",border:0,background:"none"}}>完成</button>
+                </header>
+                <div style={{overflowY:"auto",minHeight:0,overscrollBehavior:"contain",touchAction:"pan-y",textAlign:"left"}}>
+                    <LifeShelf/>
+                    {hasInbox && <section className="cf-panel">
+                        {pending.map(p=><div key={p.id}>
+                            <div className="cf-row"><Portrait name={p.name}/><div><b>{p.name} 想加你为好友</b><small>{world(p.world)} · {p.tie}</small></div></div>
+                            <p>{p.reason}</p>
+                            <div className="cf-row">
+                                <button className="cf-main" onClick={()=>{if(decideFriend(p.id,true)){report("");open(p.id);}else report("公开往来已变化，这次申请已失效。");}}>通过</button>
+                                <button onClick={()=>{decideFriend(p.id,false);report("已婉拒，对方不会再来申请。");}}>婉拒</button>
+                            </div>
+                        </div>)}
+                        <details>
+                            <summary><b>熟人好友</b>　{friends.length} 位 · 私聊与动态</summary>
+                            {!friends.length && <small>通过申请后，点这里就能找到对方。</small>}
+                            {friends.map(f=><div key={f.id} style={{borderTop:"1px solid #819c9138",padding:"8px 0"}}>
+                                <div className="cf-row"><Portrait name={f.name}/><div style={{flex:1}}><strong>{f.name}</strong>
+                                    <small>{world(f.world)} · {f.tie}</small></div><button className="cf-main" onClick={()=>open(f.id)}>私聊</button></div>
+                                <div className="cf-row" style={{flexWrap:"wrap"}}>
+                                    <button disabled={paused(f.id)||friendBusy(f.id)} onClick={async()=>{
+                                        report("正在看看近况…");const error=await publishFriend(f.id,ask);report(error||f.name+" 刚发了一条动态，往下翻翻。");
+                                    }}>看看新动态</button>
+                                    <button onClick={()=>quietFace(f.id,!paused(f.id))}>{paused(f.id)?"恢复互动":"暂停互动"}</button>
+                                </div>
+                            </div>)}
+                            {!!friends.length && <small>看看新动态会用一次朋友圈接口。暂停后，对方不再回复或发新动态，原有记录保留。</small>}
+                        </details>
+                        {notice && <small role="status">{notice}</small>}
+                    </section>}
                 </div>
-            </div>)}
-            {!!friends.length && <small>看看新动态会用一次朋友圈接口。暂停后，对方不再回复或发新动态，原有记录保留。</small>}
-        </details>
-        {notice && <small role="status">{notice}</small>}
+            </section>
+        </div>,document.body)}
         {opened && <Conversation key={opened} id={opened} close={()=>open("")}/>}
-    </section>;
-}
+    </>;
+});
 export function FriendCard({post}:{post:FriendPost}) {
     const [draft,change]=useState("");
     const [notice,report]=useState("");

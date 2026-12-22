@@ -1,12 +1,13 @@
 "use client";
 
 import { FamiliarBook } from "./familiar-book";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { loadCharacters } from "@/lib/character-storage";
-import { getCharacterWorldGroup } from "@/lib/character-world-storage";
-import { characterMatchesChatScope, loadChatScope } from "@/lib/chat-scope-storage";
+import { loadCharacterWorldGroups } from "@/lib/character-world-storage";
+import { loadBindingConfig, loadUserIdentities, resolveBinding } from "@/lib/settings-storage";
+import { loadChatScope } from "@/lib/chat-scope-storage";
 import { lifeBusy, suggestPath } from "@/lib/life-engine";
-import { advanceDay, excluded, findPath, later, newPath, pathsChanged, readPaths, savePath, settle, writePaths, type Path } from "@/lib/life-path";
+import { advanceDay, excluded, later, newPath, pathsChanged, readPaths, savePath, settle, writePaths, type Path } from "@/lib/life-path";
 
 function CurrentPath({ path }: { path: Path }) {
     const [draft, setDraft] = useState(path.idea || "");
@@ -30,8 +31,9 @@ function CurrentPath({ path }: { path: Path }) {
         </div>
         <label className="ls-line">只过日常<input type="checkbox" checked={!!path.calm} onChange={e=>
             savePath({...path,calm:e.target.checked,days:0,error:undefined,next:path.pace ? later(path.pace) : 0})}/></label>
-        <small>{path.calm ? "只记平稳的小事，不构思转折。待选的走向和已选后续先放着，关闭后可以接着走。"
+        <details><summary>节奏说明</summary><small>{path.calm ? "只记平稳的小事，不构思转折。待选的走向和已选后续先放着，关闭后可以接着走。"
             : "手动可暂停自动推进。过一小段日常会立刻记一条近况，有已选后续时先走一段。看看下一步只提议，点「就这样走」才发生。"}</small>
+        </details>
         <label className="ls-line">只深爱玩家<input type="checkbox" checked={!!path.devoted} onChange={e=>{
             const devoted = e.target.checked;
             savePath({...path,devoted,...(devoted && {idea:undefined,nextScenes:[],skipped:undefined,error:undefined,days:0})});
@@ -85,12 +87,24 @@ export function LifeShelf() {
         return ()=>window.removeEventListener(pathsChanged,sync);
     },[]);
     const scope = loadChatScope();
+    const {actors,groups} = useMemo(()=>{
+        const worlds=loadCharacterWorldGroups();
+        const groups=new Map(worlds.flatMap(g=>g.memberIds.map(member=>[member,g] as const)));
+        const bindings=scope.userIdentityId ? loadBindingConfig() : null;
+        const identities=bindings ? loadUserIdentities().map(u=>u.id) : [];
+        const actors=loadCharacters().filter(c=>{
+            if (scope.worldId && groups.get(c.id)?.id!==scope.worldId) return false;
+            if (!bindings) return true;
+            const bound=resolveBinding(bindings,c.id,"chat").userIdentityId;
+            return (bound && identities.includes(bound) ? bound : identities[0])===scope.userIdentityId;
+        });
+        return {actors,groups};
+    },[scope.worldId,scope.userIdentityId]);
     if (scope.chatAccountId) return null;
-    const actors = open ? loadCharacters().filter(c=>characterMatchesChatScope(c.id,scope)) : [];
     const actor = actors.find(c=>c.id===id) || actors[0];
-    const world = actor && getCharacterWorldGroup(actor.id);
-    const path = actor && world && (findPath(actor.id,world.id) || newPath(actor.id,world.id));
-    const waiting = state.people.some(p=>!p.calm && p.idea && characterMatchesChatScope(p.id, scope) && getCharacterWorldGroup(p.id)?.id===p.world);
+    const world = actor && groups.get(actor.id);
+    const path = actor && world && (state.people.find(p=>p.id===actor.id && p.world===world.id) || newPath(actor.id,world.id));
+    const waiting = new Set(state.people.filter(p=>!p.calm && p.idea && groups.get(p.id)?.id===p.world).map(p=>p.id));
     return <section className="ls-shelf">
         <style>{`
         .ls-shelf{margin:8px 16px 16px;line-height:1.55;color:var(--c-text);font-size:14px;min-width:0;overflow-wrap:anywhere}
@@ -111,7 +125,7 @@ export function LifeShelf() {
         .ls-shelf p{margin:4px 0 12px}
         `}</style>
         <button className="ls-line ls-open" aria-expanded={open} onClick={()=>setOpen(!open)}>
-            <b>人生轨迹</b><small>{waiting ? "有新的走向　" : ""}{open?"收起 ︿":"展开 ﹀"}</small>
+            <b>人生轨迹</b><small>{actors.some(c=>waiting.has(c.id)) ? "有新的走向　" : ""}{open?"收起 ︿":"展开 ﹀"}</small>
         </button>
         {open && <>
             <div className="ls-card">
@@ -120,17 +134,18 @@ export function LifeShelf() {
                 <label className="ls-line">让评论区的熟人记住彼此<input type="checkbox" checked={!!state.familiar} onChange={e=>writePaths({...readPaths(),familiar:e.target.checked,...(!e.target.checked && {sharedVisits:false,friendRequests:false})})}/></label>
                 <label className="ls-line">允许熟人跨圈来访<input type="checkbox" checked={!!(state.sharedVisits && state.familiar && state.neighbors)}
                     disabled={!state.familiar || !state.neighbors} onChange={e=>writePaths({...readPaths(),sharedVisits:e.target.checked})}/></label>
+                <label className="ls-line">允许熟人申请好友<input type="checkbox" checked={!!(state.friendRequests && state.familiar)}
+                    disabled={!state.familiar} onChange={e=>writePaths({...readPaths(),friendRequests:e.target.checked})}/></label>
+                <label className="ls-line">熟人好友自动发动态<input type="checkbox" checked={!!state.friendPosts}
+                    onChange={e=>writePaths({...readPaths(),friendPosts:e.target.checked})}/></label>
+                <details><summary>使用说明与用量</summary>
                 {state.familiar && state.neighbors
                     ? <small>在同一位朋友的两条不同动态下和同一个人聊过，今后发公开动态时，对方就有机会来串门。点头像看小记，点正文回复。</small>
                     : <small>跨圈来访需先开启「偶遇新面孔」和「让评论区的熟人记住彼此」。</small>}
-                <label className="ls-line">允许熟人申请好友<input type="checkbox" checked={!!(state.friendRequests && state.familiar)}
-                    disabled={!state.familiar} onChange={e=>writePaths({...readPaths(),friendRequests:e.target.checked})}/></label>
                 <small>先开启「让评论区的熟人记住彼此」。同一世界下，在两条不同公开动态里直接聊过的熟人可以来申请。每天最多一位，申请免费。关掉不会删除已通过的好友。</small>
-                <label className="ls-line">熟人好友自动发动态<input type="checkbox" checked={!!state.friendPosts}
-                    onChange={e=>writePaths({...readPaths(),friendPosts:e.target.checked})}/></label>
                 <small>仅已通过的好友。前台每天合计最多自动尝试一条，开启「互相串门」后同世界的朋友也可能来评论。每条、每次私聊或评论回复各用一次朋友圈接口。私聊只参考你和这个人的对话及公开往来。</small>
-                <details><summary>范围与用量</summary><small>
-                    跨圈仅限同一主号身份、同一世界，发布时须全选。联系人分属多个世界时，先选定一个世界。分组和小号不参与。
+
+                <small>跨圈仅限同一主号身份、同一世界，发布时须全选。联系人分属多个世界时，先选定一个世界。分组和小号不参与。
                     熟人可参考你们最近两次公开交谈，三天内最多主动来一次，直接回复不限。暂停会在两边生效。关闭跨圈保留留言，停止后续跨圈互动。
                     使用朋友圈接口，每次来访占用一次原有互动机会，选定世界发动态也可能触发请求。
                     串门只在可见好友中抽一人，最多来回一次。你的新面孔只出现在主号对全部联系人可见的动态下。头像在本机绘制。
@@ -140,7 +155,7 @@ export function LifeShelf() {
             </div>
             {actor && world && path ? <>
                 <div className="ls-line"><select className="ls-person" aria-label="选择人物" value={actor.id} onChange={e=>select(e.target.value)}>
-                    {actors.map(c=><option key={c.id} value={c.id}>{c.name}{state.people.some(p=>p.id===c.id && !p.calm && p.idea && p.world===getCharacterWorldGroup(c.id)?.id)?" · 待选":""}</option>)}
+                    {actors.map(c=><option key={c.id} value={c.id}>{c.name}{waiting.has(c.id)?" · 待选":""}</option>)}
                 </select><small>{world.name}</small></div>
                 {state.familiar && <FamiliarBook actor={actor} path={path}/>}
                 <CurrentPath key={JSON.stringify([actor.id,world.id])} path={path}/>

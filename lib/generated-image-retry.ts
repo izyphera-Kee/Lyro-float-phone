@@ -1,6 +1,7 @@
 import { saveChatImageToIndexedDB } from "./chat-asset-storage";
 import { syncChatGeneratedImagePromptText, updateChatMessage, type ChatMessage } from "./chat-storage";
 import { generatedImageFilename, generateImageFromConfiguredApi } from "./image-generation-service";
+import { photoChoiceError } from "./moment-photo-policy";
 import { generateMomentPhoto, isMomentEmptyScene } from "./moment-photo-generation";
 import { updateMomentPost } from "./moments-storage";
 import type { MomentPost } from "./moments-types";
@@ -152,9 +153,11 @@ export async function retryMomentGeneratedPhoto(
     const description = (nextDescription ?? post.photoDescription)?.trim();
     if (!description) throw new Error("缺少图片描述，无法重新生成");
 
-    const emptyScene = (noPeople ?? post.photoNoPeople ?? false) || isMomentEmptyScene(description);
-    const effectiveUseReference = !emptyScene && (useReferenceImage ?? post.photoUseReferenceImage === true);
-    const effectiveUseUserReference = !emptyScene && (useUserReferenceImage ?? post.photoUseUserReferenceImage === true);
+    const emptyScene = noPeople ?? post.photoNoPeople ?? isMomentEmptyScene(description);
+    const effectiveUseReference = useReferenceImage ?? post.photoUseReferenceImage === true;
+    const effectiveUseUserReference = useUserReferenceImage ?? post.photoUseUserReferenceImage === true;
+    const problem = photoChoiceError(description,{character:effectiveUseReference,user:effectiveUseUserReference,noPeople:emptyScene});
+    if (problem) throw new Error(problem);
 
     // 同聊天：重试先置 pending 并广播，卡片立刻显示"图片生成中…"；成功/失败都会再写状态。
     updateMomentPost(post.id, {
