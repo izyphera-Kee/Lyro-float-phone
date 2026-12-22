@@ -1,3 +1,4 @@
+import { publicAudience, sharing } from "./shared-visitors";
 import { writeVisitors } from "./familiar-faces";
 import { loadCharacters } from "./character-storage";
 import { loadChatContacts, loadChatSessions, loadChatMessages } from "./chat-storage";
@@ -95,7 +96,12 @@ export function tickLife() {
 function eligible(post: MomentPost) {
     if (post.chatAccountId) return [];
     const audience = loadChatContacts().map(c=>c.characterId);
-    if (post.authorType === "user" && audience.some(id => !post.visibility.includes(id))) return [];
+    if (post.authorType === "user") {
+        if (post.publicAudience===false || (post.publicWorldId && sharing() && !publicAudience(post))) return [];
+        if (audience.some(id => !post.visibility.includes(id))) {
+            if (!post.publicWorldId || !sharing()) return [];
+        }
+    }
     return [...new Set(audience)].filter(id => id !== post.authorId && post.visibility.includes(id)
         && canCharacterSeeMomentPost(post,id));
 }
@@ -133,6 +139,7 @@ export async function runCircle(task: PendingReaction, post: MomentPost) {
     if (!actor || (parent && !user && (id!==post.authorId || parent.authorType!=="character"))) return;
     const original = parent?.replyToCommentId ? loadMomentComments(post.id).find(c=>c.id===parent.replyToCommentId) : null;
     if (parent && user && (parent.authorType!=="user" || !original || original.authorType!=="npc" || original.authorName!==task.targetNpcName)) return;
+    if (original?.face?.via && !sharing()) return;
     const other = chars.find(c=>c.id===(parent ? parent.authorId : post.authorId));
     if (!user && !other) return;
     const base = { post: post.content.slice(0,500), picture:post.photoDescription?.slice(0,160), reply:parent?.content.slice(0,180) };
@@ -147,7 +154,7 @@ export async function runCircle(task: PendingReaction, post: MomentPost) {
             const answer = await ask("", parent
                 ? '作为原评论的那位熟人，接着对方的话聊一句，允许沉默。返回 {"people":[{"name":"原昵称","text":"回复"}]}'
                 : '在这条动态下写一至两个有各自生活的普通熟人的短评。昵称自然，有时让老面孔回来，有时出现新人。只聊公开细节，不冒充主角，不杜撰共同经历，不制造剧情变故，允许无人回应。返回 {"people":[{"name":"昵称","text":"口语评论"}]}',
-                {...base, name:task.targetNpcName, previous:original?.content.slice(0,160), familiar:loadMomentPosts().filter(p=>p.authorType==="user" && p.userIdentityId===post.userIdentityId && !p.chatAccountId).slice(0,5).flatMap(p=>loadMomentComments(p.id).filter(c=>c.authorType==="npc").map(c=>c.authorName)).slice(-5)});
+                {...base, name:task.targetNpcName, previous:original?.content.slice(0,160), familiar:loadMomentPosts().filter(p=>p.authorType==="user" && p.userIdentityId===post.userIdentityId && !p.chatAccountId).slice(0,5).flatMap(p=>loadMomentComments(p.id).filter(c=>c.authorType==="npc" && !c.face?.via).map(c=>c.authorName)).slice(-5)});
             if (!valid() || !Array.isArray(answer.people)) return;
             if (!parent) existing.forEach(c=>names.add(norm(c.authorName || "")));
             for (const item of answer.people.slice(0,parent?1:2)) {

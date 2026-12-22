@@ -2,6 +2,9 @@
 // Type definitions for the Moments (朋友圈) feature.
 
 export type MomentPost = {
+    /** All selected at publication. A manually restricted post cannot become public through contact removal. */
+    publicAudience?: boolean;
+    publicWorldId?: string;
     id: string;                     // "moment_timestamp_random"
     authorType: "user" | "character";
     authorId: string;               // characterId or "user"
@@ -38,6 +41,8 @@ export type MomentLike = {
 
 // Stored with its source comment. No duplicate transcript or permanent dossier.
 export type FamiliarFace = {
+    /** Same authorId as in the originating circle, never copied by nickname. */
+    via?: {host:string;world:string};
     scope: string;
     tie: string;
     voice: string;
@@ -47,6 +52,7 @@ export type FamiliarFace = {
 
 export type MomentComment = {
     face?: FamiliarFace;
+    userIdentityId?: string;
     id: string;                     // "mc_timestamp_random"
     postId: string;
     authorType: "user" | "character" | "npc";
