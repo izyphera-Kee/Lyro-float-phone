@@ -106,7 +106,7 @@ export const FriendInbox=memo(function FriendInbox() {
             {count>0 && <span style={{position:"absolute",right:3,top:6,width:7,height:7,borderRadius:7,background:"#c76557"}}/>}
         </button>
         <style>{`
-        .moments-feed-page .page-header-right:has([aria-haspopup="dialog"]){display:flex;align-items:center;justify-content:flex-end;width:auto;min-width:84px;gap:4px;flex-shrink:0}
+        .moments-feed-page .page-header-right:has([aria-haspopup="dialog"]){display:flex;align-items:center;justify-content:flex-end;justify-self:end;position:relative;width:84px;min-width:84px;gap:4px;flex-shrink:0}
         .cf-panel,.cf-post,.circle-dm{line-height:1.55;font-size:14px;color:var(--c-text);overflow-wrap:anywhere}
         .cf-panel{margin:0 16px 18px;padding:12px 14px;border-radius:18px;background:rgba(90,142,128,.1)}
         .cf-panel summary{cursor:pointer;padding:6px 0}
