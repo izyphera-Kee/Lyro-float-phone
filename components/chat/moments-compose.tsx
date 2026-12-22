@@ -178,6 +178,8 @@ export function MomentsCompose({ onClose, onPublished }: Props) {
             photoUrl: photoAssetId ? `asset://${photoAssetId}` : undefined,
             photoDescription: photoDesc.trim() || undefined,
             visibility: visibleCharIds,
+            publicAudience: isAllSelected,
+            publicWorldId: isAllSelected && !currentScope.chatAccountId ? currentScope.worldId || undefined : undefined,
             location: location || undefined,
         });
 

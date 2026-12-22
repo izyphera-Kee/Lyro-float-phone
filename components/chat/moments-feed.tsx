@@ -364,6 +364,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
             authorType: "user",
             authorId: "user",
             chatAccountId: chatScope.chatAccountId || undefined,
+            userIdentityId: chatScope.userIdentityId || resolveChatScopeUserIdentity()?.id,
             content: text,
             replyToCommentId: target.replyTo?.commentId,
             replyToAuthorId: target.replyTo?.authorId,
@@ -374,7 +375,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
         refreshPosts();
         window.dispatchEvent(new CustomEvent("moments-updated"));
         onUserComment(target.postId);
-    }, [activeComposer, chatScope.chatAccountId, closeComposer, composerText, refreshPosts]);
+    }, [activeComposer, chatScope.chatAccountId, chatScope.userIdentityId, closeComposer, composerText, refreshPosts]);
 
     useEffect(() => {
         if (!activeComposer) return;

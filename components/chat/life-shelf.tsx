@@ -107,11 +107,17 @@ export function LifeShelf() {
         {open && <>
             <div className="ls-card">
                 <label className="ls-line">同一世界的朋友互相串门<input type="checkbox" checked={state.peers} onChange={e=>writePaths({...readPaths(),peers:e.target.checked})}/></label>
-                <label className="ls-line">我的公开动态偶遇新面孔<input type="checkbox" checked={state.neighbors} onChange={e=>writePaths({...readPaths(),neighbors:e.target.checked})}/></label>
-                <label className="ls-line">让评论区的熟人记住彼此<input type="checkbox" checked={!!state.familiar} onChange={e=>writePaths({...readPaths(),familiar:e.target.checked})}/></label>
-                {state.familiar && <small>角色的新动态会遇见熟人。想在自己的公开动态下也认识熟人，请同时开启「偶遇新面孔」。点新评论的头像能看小记，点正文照常回复。</small>}
+                <label className="ls-line">我的公开动态偶遇新面孔<input type="checkbox" checked={state.neighbors} onChange={e=>writePaths({...readPaths(),neighbors:e.target.checked,...(!e.target.checked && {sharedVisits:false})})}/></label>
+                <label className="ls-line">让评论区的熟人记住彼此<input type="checkbox" checked={!!state.familiar} onChange={e=>writePaths({...readPaths(),familiar:e.target.checked,...(!e.target.checked && {sharedVisits:false})})}/></label>
+                <label className="ls-line">允许熟人跨圈来访<input type="checkbox" checked={!!(state.sharedVisits && state.familiar && state.neighbors)}
+                    disabled={!state.familiar || !state.neighbors} onChange={e=>writePaths({...readPaths(),sharedVisits:e.target.checked})}/></label>
+                {state.familiar && state.neighbors
+                    ? <small>在同一位朋友的两条不同动态下和同一个人聊过，今后发公开动态时，对方就有机会来串门。点头像看小记，点正文回复。</small>
+                    : <small>跨圈来访需先开启「偶遇新面孔」和「让评论区的熟人记住彼此」。</small>}
                 <details><summary>范围与用量</summary><small>
-                    熟人按发布者分开记忆，使用朋友圈接口单独的熟人提示词，参考最近动态和留言，不额外发起请求，资料会增加少量用量。暂停某人只在熟人模式下生效。
+                    跨圈仅限同一主号身份、同一世界，发布时须全选。联系人分属多个世界时，先选定一个世界。分组和小号不参与。
+                    熟人可参考你们最近两次公开交谈，三天内最多主动来一次，直接回复不限。暂停会在两边生效。关闭跨圈保留留言，停止后续跨圈互动。
+                    使用朋友圈接口，每次来访占用一次原有互动机会，选定世界发动态也可能触发请求。
                     串门只在可见好友中抽一人，最多来回一次。你的新面孔只出现在主号对全部联系人可见的动态下。头像在本机绘制。
                     自动日常在打开时按节奏推进，两次日常后尝试新走向，待选期间暂停。日常免费，串门、新面孔、回复和新走向使用朋友圈接口。构思走向会参考该角色最近最多六条主号私聊文字。
                     回避词按字面筛选新走向。确定前可以修改，手动模式可暂停推进。

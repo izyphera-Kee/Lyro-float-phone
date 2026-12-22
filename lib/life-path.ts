@@ -11,7 +11,7 @@ export type Path = {
     next: number; days: number; log: Chapter[]; idea?: string; skipped?: string;
     error?: string; nextScenes?: string[];
 };
-export type Paths = { peers: boolean; neighbors: boolean; familiar?: boolean; quietFaces?: string[]; people: Path[] };
+export type Paths = { peers: boolean; neighbors: boolean; familiar?: boolean; sharedVisits?: boolean; quietFaces?: string[]; people: Path[] };
 export function readPaths(): Paths {
     const raw = kvGet(key);
     if (raw) {

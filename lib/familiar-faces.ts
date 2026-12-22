@@ -1,3 +1,4 @@
+import { audienceCheck, visit } from "./shared-visitors";
 import { loadCharacters } from "./character-storage";
 import { getCharacterWorldGroupId } from "./character-world-storage";
 import { loadChatContacts } from "./chat-storage";
@@ -22,7 +23,7 @@ function circle(owner: string, identity?: string) {
     const scope = JSON.stringify([owner,world,user]);
     function matches(p: MomentPost) {
         if (p.chatAccountId || ownerKey(p)!==owner || (p.authorType==="user")!==player) return false;
-        if (player) return contacts.size>0 && (p.userIdentityId||null)===user
+        if (player) return p.publicAudience!==false && contacts.size>0 && (p.userIdentityId||null)===user
             && audience.every(id=>p.visibility.includes(id));
         return !!world && contacts.has(owner) && (!p.userIdentityId || p.userIdentityId===user);
     }
@@ -36,16 +37,21 @@ export type Visitor = {
 
 // Reconstruct from live rows, including edits and deletions. Never join by nickname
 // across different authors, identities or worlds. Only include direct public replies.
-function collect(c: Circle) {
-    const posts = new Map(loadMomentPosts().filter(c.matches).map(p=>[p.id,p]));
+function collect(c: Circle, book=false) {
+    const view=book && c.player ? loadChatScope() : undefined;
+    const check = view ? audienceCheck() : null;
+    const posts = new Map(loadMomentPosts().filter(p=>c.matches(p) ||
+        (view && p.publicWorldId && (!view.worldId || view.worldId===p.publicWorldId) &&
+            (p.userIdentityId||null)===c.user && check?.(p))).map(p=>[p.id,p]));
     if (!posts.size) return [];
     const comments = loadAllMomentComments().filter(m=>!m.chatAccountId && posts.has(m.postId));
     const replies = new Map<string,MomentComment>();
     const rows = comments.filter(m=>{
-        if (m.replyToCommentId && (m.authorType==="user" ||
+        if (m.replyToCommentId && ((m.authorType==="user" && (!m.userIdentityId || m.userIdentityId===c.user)) ||
             (m.authorType==="character" && m.authorId===c.owner) ||
             (m.authorType==="npc" && m.face?.scope===c.scope))) replies.set(m.replyToCommentId,m);
-        return m.authorType==="npc" && m.face?.scope===c.scope && m.authorName;
+        return m.authorType==="npc" && m.face?.scope===c.scope && m.authorName &&
+            (!m.face.via || (book && (!view?.worldId || view.worldId===m.face.via.world)));
     }).reverse().sort((a,b)=>b.createdAt.localeCompare(a.createdAt));
     const people = new Map<string,Visitor>();
     for (const m of rows) {
@@ -65,7 +71,7 @@ function collect(c: Circle) {
 }
 
 export function visitors(owner: string, identity?: string) {
-    return collect(circle(owner,identity));
+    return collect(circle(owner,identity),true);
 }
 export function quietFace(id: string, quiet: boolean) {
     const state = readPaths();
@@ -101,9 +107,10 @@ export async function writeVisitors(post: MomentPost, ask: Ask, parentId?: strin
     const c = circle(ownerKey(post),post.userIdentityId);
     // Reject stale tasks before assembling any public context.
     const live = loadMomentPosts().find(p=>p.id===post.id);
-    if (!live || !c.matches(live) || live.content!==post.content || live.photoDescription!==post.photoDescription) return [];
+    if (!live || live.authorType!==post.authorType || live.authorId!==post.authorId ||
+        live.userIdentityId!==post.userIdentityId || live.content!==post.content || live.photoDescription!==post.photoDescription) return [];
     const enabled = () => readPaths().familiar && (!c.player || readPaths().neighbors);
-    if (!enabled() || !c.matches(post)) return [];
+    if (!enabled()) return [];
     const chars = loadCharacters(), users = loadUserIdentities();
     const actor = chars.find(a=>a.id===c.owner);
     if (!c.player && !actor) return [];
@@ -115,6 +122,13 @@ export async function writeVisitors(post: MomentPost, ask: Ask, parentId?: strin
     if (parentId && (!parent || !target || !original || original.authorName!==target ||
         (original.face && original.face.scope!==c.scope) || before.some(m=>m.replyToCommentId===parentId && m.authorType==="npc"))) return [];
 
+    if (c.player && parent?.userIdentityId && parent.userIdentityId!==c.user) return [];
+    if (c.player && (!parent || original?.face?.via)) {
+        const shared = await visit(live,ask,parentId,target);
+        if (shared !== undefined) return shared;
+    }
+    // A world-only task may invite a mutual friend, never a stranger.
+    if (!c.matches(live) || !c.matches(post)) return [];
     const people = collect(c);
     const byName = new Map(people.map(p=>[norm(p.name),p]));
     const quiet = new Set(readPaths().quietFaces);
@@ -148,6 +162,12 @@ export async function writeVisitors(post: MomentPost, ask: Ask, parentId?: strin
     if (cast.some(p=>blocked.has(p.id) || !latest.some(v=>v.id===p.id && JSON.stringify(describe(v))===JSON.stringify(describe(p))))) return [];
     const denied = new Set([...loadCharacters().map(a=>a.name), ...loadUserIdentities().map(u=>u.name),
         "我","用户","本人","玩家","NPC","发布者","user","assistant","system"].map(norm));
+    if (c.player) {
+        // Returning visitors can only enter via the verified route above.
+        for (const m of loadAllMomentComments()) {
+            if (m.face?.via && m.face.scope===c.scope && m.authorName) denied.add(norm(m.authorName));
+        }
+    }
     if (!parent) now.filter(m=>m.authorType==="npc").forEach(m=>denied.add(norm(m.authorName||"")));
     const path = c.world && findPath(c.owner,c.world);
     const added: MomentComment[] = [];
