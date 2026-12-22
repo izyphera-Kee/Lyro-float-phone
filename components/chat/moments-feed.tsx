@@ -21,7 +21,6 @@ import { saveChatImageToIndexedDB, getChatImageFromIndexedDB } from "@/lib/chat-
 import type { MomentComment, MomentPost } from "@/lib/moments-types";
 import { FriendCard, FriendInbox } from "./circle-friends";
 import { friendView, type FriendPost } from "@/lib/circle-friends";
-import { LifeShelf } from "./life-shelf";
 import { MomentPostCard } from "./moment-post-card";
 import { MomentsCompose } from "./moments-compose";
 import { ConfirmDialog } from "@/components/ui/modal";
@@ -534,7 +533,8 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
         <PageShell
             title={personalMode ? "朋友圈" : "动态"}
             onBack={onCloseApp}
-            rightAction={personalMode ? undefined :
+            rightAction={personalMode ? undefined : <>
+                {!chatScope.chatAccountId && <FriendInbox key={JSON.stringify(chatScope)}/>}
                 <button
                     onClick={() => setShowCompose(true)}
                     className="page-back-btn"
@@ -548,7 +548,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
                         <path d="M8 6l1-3h6l1 3" />
                     </svg>
                 </button>
-            }
+            </>}
             className={`moments-feed-page ${personalMode ? "contact-moments-page" : ""} ${compact ? "moments-feed-compact" : ""} ${headerScrolled ? "is-scrolled" : ""} ${activeComposer ? "has-comment-modal" : ""}`}
             bodyRef={scrollRef}
             footer={showCompose ? (
@@ -698,8 +698,6 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
                 {coverError && <p className="moments-cover-status" role="status">{coverError}</p>}
                 {uploadingCover && <p className="moments-cover-status" role="status">正在保存封面…</p>}
 
-                {!personalMode && <LifeShelf />}
-                {!personalMode && !chatScope.chatAccountId && <FriendInbox key={JSON.stringify(chatScope)}/>}
                 {/* Unread notifications banner */}
                 {!personalMode && unreadNotifs.length > 0 && (
                     <button
