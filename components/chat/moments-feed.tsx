@@ -19,6 +19,8 @@ import {
 import { findChatAltAccount } from "@/lib/chat-alt-account-storage";
 import { saveChatImageToIndexedDB, getChatImageFromIndexedDB } from "@/lib/chat-asset-storage";
 import type { MomentComment, MomentPost } from "@/lib/moments-types";
+import { FriendCard, FriendInbox } from "./circle-friends";
+import { friendView, type FriendPost } from "@/lib/circle-friends";
 import { LifeShelf } from "./life-shelf";
 import { MomentPostCard } from "./moment-post-card";
 import { MomentsCompose } from "./moments-compose";
@@ -88,7 +90,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
     const [userPage, setUserPage] = useState<MomentsFeedProps["profileUser"] | null>(null);
     const [coverMenuOpen, setCoverMenuOpen] = useState(false);
     const personalMode = Boolean(profileCharacterId || profileUser);
-    const [posts, setPosts] = useState<MomentPost[]>([]);
+    const [posts, setPosts] = useState<(MomentPost|FriendPost)[]>([]);
     const [showCompose, setShowCompose] = useState(false);
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     // 后台生图失败：弹一次弹窗提示，关掉即消失（同时多条失败只提示第一条）
@@ -196,13 +198,15 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
         }
         const altAccount = findChatAltAccount(chatScope.chatAccountId);
         const contactIds = new Set(altAccount ? altAccount.friendCharacterIds : loadChatContacts().map(c => c.characterId));
-        setPosts(getAllPosts().filter(post => {
+        const regular=getAllPosts().filter(post => {
             if (post.authorType === "user") {
                 if ((post.chatAccountId || null) !== chatScope.chatAccountId) return false;
                 return Boolean(chatScope.chatAccountId) || !chatScope.userIdentityId || !post.userIdentityId || post.userIdentityId === chatScope.userIdentityId;
             }
             return contactIds.has(post.authorId) && characterMatchesChatScope(post.authorId, chatScope);
-        }));
+        });
+        const extra=chatScope.chatAccountId ? [] : friendView().posts;
+        setPosts(extra.length ? [...regular,...extra].sort((a,b)=>b.createdAt.localeCompare(a.createdAt)) : regular);
         setUnreadNotifs(getUnreadMomentsNotifications());
     }, [chatScope, profileCharacterId, profileUser]);
 
@@ -695,6 +699,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
                 {uploadingCover && <p className="moments-cover-status" role="status">正在保存封面…</p>}
 
                 {!personalMode && <LifeShelf />}
+                {!personalMode && !chatScope.chatAccountId && <FriendInbox key={JSON.stringify(chatScope)}/>}
                 {/* Unread notifications banner */}
                 {!personalMode && unreadNotifs.length > 0 && (
                     <button
@@ -711,7 +716,7 @@ export function MomentsFeed({ onCloseApp, compact = false, onUserPublished, prof
                         {personalMode ? "还没有发布过朋友圈" : "还没有动态，发一条吧"}
                     </div>
                 ) : (
-                    visiblePosts.map(post => (
+                    visiblePosts.map(post => post.authorType==="friend" ? <FriendCard key={post.id} post={post}/> : (
                         <MomentPostCard
                             key={post.id}
                             post={post}

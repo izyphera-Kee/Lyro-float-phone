@@ -8,7 +8,7 @@ import {runInNewContext} from "node:vm";
 const dir=mkdtempSync(join(tmpdir(),"circle-"));
 process.on("exit",()=>rmSync(dir,{recursive:true,force:true}));
 const ver=parseInt(JSON.parse(readFileSync("node_modules/typescript/package.json")).version);
-const sources=["lib/shared-visitors","lib/familiar-faces","lib/life-path","lib/life-engine","lib/character-world-storage","lib/moments-storage","lib/diary-entry-storage","lib/diary-entry-types","lib/short-term-memory-records","lib/native-timeline-key","components/chat/neighbor-avatar"];
+const sources=["lib/circle-friends","lib/shared-visitors","lib/familiar-faces","lib/life-path","lib/life-engine","lib/character-world-storage","lib/moments-storage","lib/diary-entry-storage","lib/diary-entry-types","lib/short-term-memory-records","lib/native-timeline-key","components/chat/neighbor-avatar"];
 execFileSync(process.execPath,["node_modules/typescript/bin/tsc",...(ver>=6?["--ignoreConfig"]:[]),"--noCheck","--noResolve","--module","commonjs","--target","es2022","--rootDir",".","--outDir",dir,...sources.map(s=>s+".ts")],{stdio:"inherit"});
 const db=new Map(),noop=()=>{}, people=["a","b","c"].map(id=>({id,name:id,persona:id}));
 const worlds=[["world_default",["a","b"]],["far",["c"]]].map(([id,memberIds])=>({id,name:id,memberIds,relations:[],userIdentityIds:[],userNodes:{}}));
@@ -48,7 +48,7 @@ assert.equal(diary.loadDiaryEntries()[0].id,keeper.id);
 assert.equal(diary.loadDiaryEntries().length,1);
 assert.equal(memory.mergeShortMemoryEntries("a",[native]).length,0);
 const world=load("lib/character-world-storage"),store=load("lib/moments-storage");
-const state=load("lib/life-path"),shared=load("lib/shared-visitors"),faces=load("lib/familiar-faces"),engine=load("lib/life-engine");
+const state=load("lib/life-path"),shared=load("lib/shared-visitors"),faces=load("lib/familiar-faces"),friends=load("lib/circle-friends"),engine=load("lib/life-engine");
 const {neighborAvatar}=load("components/chat/neighbor-avatar");
 assert.equal(neighborAvatar("Kai"),neighborAvatar(" kai "));
 assert.notEqual(neighborAvatar("Kai"),neighborAvatar("Kira"));
@@ -253,4 +253,85 @@ console.log("PASS: familiar identities, public history, mutual replies, likes, m
  elapsed=0;
  state.writePaths(opts);
  console.log("PASS: shared visitor, two distinct posts, alternate accounts, same-name collision, source deletion, cooldown, replies and one request");
+}
+
+// Safe opt-in, paused storylines, scope checks and private/public separation.
+{
+ const cfg=state.readPaths(), group="world_default";const keepIds=new Set(store.loadMomentPosts().map(p=>p.id));
+ const calm={...kept,calm:true,pace:24,next:0,days:5,devoted:true};
+ state.savePath(calm);
+ const count=calls;
+ engine.tickLife();await engine.suggestPath(calm);
+ const still=state.findPath("a",group);
+ assert.equal(calls,count);
+ assert.equal(still.log.length,calm.log.length+1);
+ assert.equal(still.nextScenes[0],"practice one");
+ assert.equal(state.advanceDay({...still,calm:false}).log.at(-1).text,"practice one");
+ assert(state.pathContext(still).includes("只深爱玩家"));
+ assert(state.excluded(still,"刻意制造暧 昧"));
+ assert(state.excluded(still,"出轨"));
+ assert(!state.excluded({...still,devoted:false},"暧昧"));
+ const id="face_test";
+ const introduce=(text,options={})=>{
+   const h=host("a",text);
+   const msg=store.addMomentComment({postId:h.id,authorType:"npc",authorId:id,authorName:"Bee",content:text,
+      face:{scope:JSON.stringify(["a",group,"u"]),voice:"dry",recent:"hidden",tie:"teammate",attitude:"hidden"}});
+   const me=store.addMomentComment({postId:h.id,authorType:"user",authorId:"user",userIdentityId:"u",
+      replyToCommentId:msg.id,replyToAuthorId:id,content:"hi",...options});
+   return {h,msg,me};
+ };
+ const a=introduce("first");
+ introduce("different account",{chatAccountId:"alt"});
+ introduce("different identity",{userIdentityId:"someone"});
+ const hidden=introduce("restricted");store.updateMomentPost(hidden.h.id,{visibility:["a"]});
+ friends.inviteFriend();assert.equal(friends.friendView().pending.length,0);
+ state.writePaths({...cfg,familiar:true,friendRequests:true,peers:true});
+ friends.inviteFriend();assert.equal(friends.friendView().pending.length,0);
+ const second=introduce("second");
+ friends.inviteFriend();assert.equal(friends.friendView().pending[0].id,id);
+ const ask=engine.ask;
+ assert(await friends.sendFriend(id,ask,"premature"));assert(await friends.publishFriend(id,ask));assert.equal(calls,count);
+ store.deleteMomentComment(second.me.id);assert(!friends.decideFriend(id,true));
+ const third=introduce("third");
+ elapsed+=86400001;friends.inviteFriend();assert(friends.decideFriend(id,true));
+ assert(!friends.decideFriend(id,true));assert.equal(friends.friendView().friends.length,1);
+ response={text:"private reply"};
+ assert.equal(await friends.sendFriend(id,ask,"private greeting"),"");
+ assert(last.includes("first")&&last.includes("third")&&!last.includes("hidden")&&!last.includes("restricted"));
+ assert.equal(friends.friendMessages(id).at(-1).text,"private reply");
+ response={post:"new song",comment:"love it",reply:"thanks"};
+ assert.equal(await friends.publishFriend(id,ask),"");
+ assert(!last.includes("private")&&!last.includes("restricted"));
+ const sharedPost=friends.friendView().posts[0];
+ assert.equal(sharedPost.comments[0].peer,"a");assert.equal(sharedPost.comments.length,2);
+ response={text:"thanks!"};
+ assert.equal(await friends.commentFriend(sharedPost.id,ask,"nice"),"");
+ assert(!last.includes("private"));assert.equal(friends.friendView().posts[0].comments.length,4);
+ const scope=mocks["./chat-scope-storage"], original=scope.loadChatScope;
+ for(const alt of [{worldId:"far"},{userIdentityId:"other"},{chatAccountId:"alt"}]){
+    scope.loadChatScope=()=>alt;
+    assert.equal(friends.friendView().posts.length,0);assert.equal(friends.friendMessages(id).length,0);
+    assert(await friends.sendFriend(id,ask,"no"));
+ }
+ scope.loadChatScope=original;
+ request=()=>new Promise(resolve=>{release=resolve});
+ const flight=friends.sendFriend(id,ask,"erase");
+ friends.clearFriendMessages(id);release('{"text":"stale"}');await flight;
+ assert.equal(friends.friendMessages(id).length,0);
+ const job=friends.publishFriend(id,ask);
+ faces.quietFace(id,true);release('{"post":"stale"}');await job;request=null;
+ assert.equal(friends.friendView().posts.length,1);
+ assert(await friends.sendFriend(id,ask,"no"));faces.quietFace(id,false);
+ state.writePaths({...state.readPaths(),peers:false,friendPosts:true});
+ response={post:"morning",comment:"rogue"};
+ elapsed+=4*86400000;
+ const cost=calls;friends.tickFriends(ask);await new Promise(r=>setTimeout(r,1));
+ assert.equal(calls,cost+1);assert.equal(friends.friendView().posts[0].comments.length,0);
+ elapsed+=3600000;friends.tickFriends(ask);assert.equal(calls,cost+1);
+ friends.changeFriendPost(sharedPost.id,true);
+ assert.equal(friends.friendView().posts.length,1);
+ for (const p of store.loadMomentPosts()) if (!keepIds.has(p.id)) store.deleteMomentPost(p.id);
+ state.writePaths(cfg);
+ elapsed=0;
+ console.log("PASS: calm days, devotion, invitations, consent, scoped DM, public-only generation, peer opt-out, cooldown, stale responses");
 }

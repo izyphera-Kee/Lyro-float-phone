@@ -28,37 +28,46 @@ function CurrentPath({ path }: { path: Path }) {
                 <option value={24}>自然 · 一天</option><option value={12}>紧凑 · 半天</option>
             </select>
         </div>
+        <label className="ls-line">只过日常<input type="checkbox" checked={!!path.calm} onChange={e=>
+            savePath({...path,calm:e.target.checked,days:0,error:undefined,next:path.pace ? later(path.pace) : 0})}/></label>
+        <small>{path.calm ? "只记平稳的小事，不构思转折。待选的走向和已选后续先放着，关闭后可以接着走。"
+            : "手动可暂停自动推进。过一小段日常会立刻记一条近况，有已选后续时先走一段。看看下一步只提议，点「就这样走」才发生。"}</small>
+        <label className="ls-line">只深爱玩家<input type="checkbox" checked={!!path.devoted} onChange={e=>{
+            const devoted = e.target.checked;
+            savePath({...path,devoted,...(devoted && {idea:undefined,nextScenes:[],skipped:undefined,error:undefined,days:0})});
+        }}/></label>
+        <small>仅对当前人物生效。珍惜你，尊重你的选择，和其他人保持友情或工作关系。开启会清掉未发生的提案和后续，保留过去的记录。</small>
         <details className="ls-bounds">
             <summary>惦记的事与边界{dirty && " · 未保存"}</summary>
             <label>最近在意什么<input maxLength={100} value={direction} placeholder="留空，顺着他的经历走" onChange={e=>setDirection(e.target.value)}/></label>
             <label>不想遇见的情节<input maxLength={150} value={avoid} placeholder="用逗号分开" onChange={e=>setAvoid(e.target.value)}/></label>
             <button disabled={!dirty} onClick={()=>savePath({...path,focus:direction,avoid,idea:undefined,nextScenes:[],error:undefined})}>保存并清掉未发生的后续</button>
         </details>
-        {path.idea && <div className="ls-card">
+        {!path.calm && path.idea && <div className="ls-card">
             <b>有个转折，尚未发生</b>
             <small>第一行现在发生。可再留两行，往后每次日常发生一行。删掉不喜欢的后续就好。</small>
             <textarea aria-label="修改走向" value={draft} rows={7} maxLength={382} onChange={e=>setDraft(e.target.value)}/>
-            {blocked && <small>请避开回避词。首行限180字，后两行各限100字。</small>}
+            {blocked && <small>请检查感情原则和回避词。首行限180字，后两行各限100字。</small>}
             <div className="ls-row">
                 <button className="ls-yes" disabled={blocked||dirty||busy} onClick={()=>savePath(settle(path,"keep",draft))}>就这样走</button>
                 <button disabled={busy||dirty} onClick={()=>void suggestPath(path)}>换一条</button>
                 <button disabled={busy} onClick={()=>savePath(settle(path,"pass"))}>让它过去</button>
             </div>
         </div>}
-        {!!path.nextScenes?.length && <details><summary>已选后续 · 还剩 {path.nextScenes.length} 段</summary>
+        {!path.calm && !!path.nextScenes?.length && <details><summary>已选后续 · 还剩 {path.nextScenes.length} 段</summary>
             {path.nextScenes.map((s,i)=><p key={i}>{s}</p>)}
             <button onClick={()=>savePath({...path,nextScenes:[]})}>放下后续</button>
         </details>}
-        {!path.idea && <div className="ls-row">
+        {(path.calm || !path.idea) && <div className="ls-row">
             <button disabled={busy||dirty} onClick={()=>savePath(advanceDay(path))}>过一小段日常</button>
-            {!path.nextScenes?.length && <button className="ls-yes" disabled={busy||dirty} onClick={()=>void suggestPath(path)}>看看下一步</button>}
+            {!path.calm && !path.nextScenes?.length && <button className="ls-yes" disabled={busy||dirty} onClick={()=>void suggestPath(path)}>看看下一步</button>}
         </div>}
         {busy && <small role="status">正在等回音…</small>}
         {path.error && <small role="status">{path.error}</small>}
         {path.log.length>0 && <>
-            <div className="ls-line"><b>一路走来</b><button disabled={busy || !!path.idea} onClick={()=>setRewind(!rewind)}>{rewind ? "取消" : "撤回上一步"}</button></div>
+            <div className="ls-line"><b>一路走来</b><button disabled={busy || (!path.calm && !!path.idea)} onClick={()=>setRewind(!rewind)}>{rewind ? "取消" : "撤回上一步"}</button></div>
             {rewind && <div className="ls-card"><p>只移除轨迹中的最近一步。已经发出的消息、日记和动态会保留。</p>
-                <button disabled={busy || !!path.idea} onClick={()=>savePath(settle(path,"undo"))}>确定撤回</button></div>}
+                <button disabled={busy || (!path.calm && !!path.idea)} onClick={()=>savePath(settle(path,"undo"))}>确定撤回</button></div>}
             <div className="ls-log">{path.log.slice().reverse().map((event,i)=><div key={i}>
                 <small>{new Date(event.at).toLocaleDateString("zh-CN")}　{event.kind==="turn"?"转折":"日常"}</small>
                 <p>{event.text}</p></div>)}</div>
@@ -81,7 +90,7 @@ export function LifeShelf() {
     const actor = actors.find(c=>c.id===id) || actors[0];
     const world = actor && getCharacterWorldGroup(actor.id);
     const path = actor && world && (findPath(actor.id,world.id) || newPath(actor.id,world.id));
-    const waiting = state.people.some(p=>p.idea && characterMatchesChatScope(p.id, scope) && getCharacterWorldGroup(p.id)?.id===p.world);
+    const waiting = state.people.some(p=>!p.calm && p.idea && characterMatchesChatScope(p.id, scope) && getCharacterWorldGroup(p.id)?.id===p.world);
     return <section className="ls-shelf">
         <style>{`
         .ls-shelf{margin:8px 16px 16px;line-height:1.55;color:var(--c-text);font-size:14px;min-width:0;overflow-wrap:anywhere}
@@ -108,12 +117,18 @@ export function LifeShelf() {
             <div className="ls-card">
                 <label className="ls-line">同一世界的朋友互相串门<input type="checkbox" checked={state.peers} onChange={e=>writePaths({...readPaths(),peers:e.target.checked})}/></label>
                 <label className="ls-line">我的公开动态偶遇新面孔<input type="checkbox" checked={state.neighbors} onChange={e=>writePaths({...readPaths(),neighbors:e.target.checked,...(!e.target.checked && {sharedVisits:false})})}/></label>
-                <label className="ls-line">让评论区的熟人记住彼此<input type="checkbox" checked={!!state.familiar} onChange={e=>writePaths({...readPaths(),familiar:e.target.checked,...(!e.target.checked && {sharedVisits:false})})}/></label>
+                <label className="ls-line">让评论区的熟人记住彼此<input type="checkbox" checked={!!state.familiar} onChange={e=>writePaths({...readPaths(),familiar:e.target.checked,...(!e.target.checked && {sharedVisits:false,friendRequests:false})})}/></label>
                 <label className="ls-line">允许熟人跨圈来访<input type="checkbox" checked={!!(state.sharedVisits && state.familiar && state.neighbors)}
                     disabled={!state.familiar || !state.neighbors} onChange={e=>writePaths({...readPaths(),sharedVisits:e.target.checked})}/></label>
                 {state.familiar && state.neighbors
                     ? <small>在同一位朋友的两条不同动态下和同一个人聊过，今后发公开动态时，对方就有机会来串门。点头像看小记，点正文回复。</small>
                     : <small>跨圈来访需先开启「偶遇新面孔」和「让评论区的熟人记住彼此」。</small>}
+                <label className="ls-line">允许熟人申请好友<input type="checkbox" checked={!!(state.friendRequests && state.familiar)}
+                    disabled={!state.familiar} onChange={e=>writePaths({...readPaths(),friendRequests:e.target.checked})}/></label>
+                <small>先开启「让评论区的熟人记住彼此」。同一世界下，在两条不同公开动态里直接聊过的熟人可以来申请。每天最多一位，申请免费。关掉不会删除已通过的好友。</small>
+                <label className="ls-line">熟人好友自动发动态<input type="checkbox" checked={!!state.friendPosts}
+                    onChange={e=>writePaths({...readPaths(),friendPosts:e.target.checked})}/></label>
+                <small>仅已通过的好友。前台每天合计最多自动尝试一条，开启「互相串门」后同世界的朋友也可能来评论。每条、每次私聊或评论回复各用一次朋友圈接口。私聊只参考你和这个人的对话及公开往来。</small>
                 <details><summary>范围与用量</summary><small>
                     跨圈仅限同一主号身份、同一世界，发布时须全选。联系人分属多个世界时，先选定一个世界。分组和小号不参与。
                     熟人可参考你们最近两次公开交谈，三天内最多主动来一次，直接回复不限。暂停会在两边生效。关闭跨圈保留留言，停止后续跨圈互动。
@@ -125,7 +140,7 @@ export function LifeShelf() {
             </div>
             {actor && world && path ? <>
                 <div className="ls-line"><select className="ls-person" aria-label="选择人物" value={actor.id} onChange={e=>select(e.target.value)}>
-                    {actors.map(c=><option key={c.id} value={c.id}>{c.name}{state.people.some(p=>p.id===c.id && p.idea && p.world===getCharacterWorldGroup(c.id)?.id)?" · 待选":""}</option>)}
+                    {actors.map(c=><option key={c.id} value={c.id}>{c.name}{state.people.some(p=>p.id===c.id && !p.calm && p.idea && p.world===getCharacterWorldGroup(c.id)?.id)?" · 待选":""}</option>)}
                 </select><small>{world.name}</small></div>
                 {state.familiar && <FamiliarBook actor={actor} path={path}/>}
                 <CurrentPath key={JSON.stringify([actor.id,world.id])} path={path}/>
