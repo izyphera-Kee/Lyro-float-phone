@@ -8,7 +8,7 @@ import {runInNewContext} from "node:vm";
 const dir=mkdtempSync(join(tmpdir(),"circle-"));
 process.on("exit",()=>rmSync(dir,{recursive:true,force:true}));
 const ver=parseInt(JSON.parse(readFileSync("node_modules/typescript/package.json")).version);
-const sources=["lib/familiar-faces","lib/life-path","lib/life-engine","lib/character-world-storage","lib/moments-storage","lib/diary-entry-storage","lib/diary-entry-types","lib/short-term-memory-records","lib/native-timeline-key","components/chat/neighbor-avatar"];
+const sources=["lib/shared-visitors","lib/familiar-faces","lib/life-path","lib/life-engine","lib/character-world-storage","lib/moments-storage","lib/diary-entry-storage","lib/diary-entry-types","lib/short-term-memory-records","lib/native-timeline-key","components/chat/neighbor-avatar"];
 execFileSync(process.execPath,["node_modules/typescript/bin/tsc",...(ver>=6?["--ignoreConfig"]:[]),"--noCheck","--noResolve","--module","commonjs","--target","es2022","--rootDir",".","--outDir",dir,...sources.map(s=>s+".ts")],{stdio:"inherit"});
 const db=new Map(),noop=()=>{}, people=["a","b","c"].map(id=>({id,name:id,persona:id}));
 const worlds=[["world_default",["a","b"]],["far",["c"]]].map(([id,memberIds])=>({id,name:id,memberIds,relations:[],userIdentityIds:[],userNodes:{}}));
@@ -24,7 +24,12 @@ const mocks={
  "./moments-db":new Proxy({},{get:()=>noop}),
  "./memory-source-deletions":{isNativeMemorySourceDeleted:()=>false},
 };
-let seq=0;const env={crypto:{randomUUID:()=>"id"+(++seq)},window:{dispatchEvent:noop},document:{hidden:false},Event,CustomEvent,Math:Object.assign(Object.create(Math),{random:()=>0.01+(++seq)*0.00001}),Date,setTimeout,clearTimeout,AbortController,console};
+let elapsed=0;
+class MockDate extends Date {
+ constructor(...args){super(...(args.length?args:[Date.now()+elapsed]))}
+ static now(){return Date.now()+elapsed}
+}
+let seq=0;const env={crypto:{randomUUID:()=>"id"+(++seq)},window:{dispatchEvent:noop},document:{hidden:false},Event,CustomEvent,Math:Object.assign(Object.create(Math),{random:()=>0.01+(++seq)*0.00001}),Date:MockDate,setTimeout,clearTimeout,AbortController,console};
 function load(path) {
  const exports={};
  runInNewContext(readFileSync(join(dir,path+".js"),"utf8"),{...env,exports,require:n=>mocks[n]||{}});
@@ -43,7 +48,7 @@ assert.equal(diary.loadDiaryEntries()[0].id,keeper.id);
 assert.equal(diary.loadDiaryEntries().length,1);
 assert.equal(memory.mergeShortMemoryEntries("a",[native]).length,0);
 const world=load("lib/character-world-storage"),store=load("lib/moments-storage");
-const state=load("lib/life-path"),faces=load("lib/familiar-faces"),engine=load("lib/life-engine");
+const state=load("lib/life-path"),shared=load("lib/shared-visitors"),faces=load("lib/familiar-faces"),engine=load("lib/life-engine");
 const {neighborAvatar}=load("components/chat/neighbor-avatar");
 assert.equal(neighborAvatar("Kai"),neighborAvatar(" kai "));
 assert.notEqual(neighborAvatar("Kai"),neighborAvatar("Kira"));
@@ -161,3 +166,91 @@ assert.equal(calls,beforeRestricted);
 state.writePaths({...state.readPaths(),familiar:false});
 await engine.familiarComments(other);assert.equal(calls,beforeRestricted);
 console.log("PASS: familiar identities, public history, mutual replies, likes, muted people, deletion, in-flight updates, separate circles and opt-out");
+
+// A world-filtered public post admits a mutual friend, but never a manual subgroup.
+{
+ const opts=state.readPaths(), identity="u", group="world_default";
+ state.writePaths({...opts,familiar:true,neighbors:true,sharedVisits:true});
+ const posts=[];
+ function keepPost(v){posts.push(v.id);return v}
+ const home=content=>keepPost(host("a",content));
+ const mine=content=>keepPost(store.addMomentPost({...me,content,userIdentityId:identity,publicAudience:true,
+     publicWorldId:group,visibility:["a","b"]}));
+ const source=home("offstage topic 1"),next=home("offstage topic 2");
+ const easy={name:"Jay",text:"great song",voice:"warm",recent:"hidden project",attitude:"hidden opinion",tie:"old coworker"};
+ response={people:[easy]};
+ const [one]=await engine.familiarComments(source);
+ const talk=(m,content,other={})=>store.addMomentComment({authorType:"user",authorId:"user",content,
+   userIdentityId:identity,postId:m.postId,replyToCommentId:m.id,replyToAuthorId:m.authorId,replyToAuthorType:"npc",...other});
+ talk(one,"first exchange");talk(one,"again in same thread");
+ response={people:[{...easy,text:"second meeting"}]};
+ const [two]=await engine.familiarComments(next);
+ assert.equal(one.authorId,two.authorId);
+ const before=mine("before introduction");
+ assert.equal(shared.publicAudience(before).world,group);
+ for(const bad of [{chatAccountId:"alt"},{userIdentityId:"x"},{visibility:["a"]},{publicAudience:false},
+      {publicWorldId:undefined},{visibility:["a","b","c"]},{publicWorldId:"far"}]){
+   assert(!shared.publicAudience({...before,...bad}));
+   engine.scheduleCircle({...before,...bad});assert(!queue().length,JSON.stringify(bad));
+ }
+ const none=async p=>{const prior=calls;assert.equal((await engine.familiarComments(p)).length,0);assert.equal(calls,prior)};
+ const foreign=talk(two,"from other identity",{userIdentityId:"other"});
+ const alt=talk(two,"alt only",{chatAccountId:"alt"});
+ await none(before);
+ const mismatch=talk(two,"wrong target",{replyToAuthorId:"other"});await none(before);
+ store.deleteMomentComment(mismatch.id);
+ const meeting=talk(two,"second exchange");
+ const target=mine("new public news");
+ store.updateMomentPost(next.id,{visibility:["a"]});await none(target);
+ store.updateMomentPost(next.id,{visibility:["a","b","c"]});
+ faces.quietFace(one.authorId,true);await none(target);faces.quietFace(one.authorId,false);
+ const collision=store.addMomentComment({postId:target.id,authorType:"npc",authorName:"Jay",authorId:"same-name",content:"different person"});
+ await none(target);store.deleteMomentComment(collision.id);
+ request=()=>new Promise(resolve=>{release=resolve});
+ const pending=engine.familiarComments(target);
+ store.deleteMomentComment(meeting.id);
+ release('{"text":"stale message"}');assert.equal((await pending).length,0);
+ request=null;await none(target);
+ talk(two,"recognized exchange");
+ const live=mine("looking for players");
+ const budget=calls;
+ engine.scheduleCircle(live);assert.equal(queue().length,1);
+ response={text:"count me in",name:"someone else",authorId:"other",attitude:"friendly"};
+ await engine.runCircle(take(),live);
+ const [guest]=store.loadMomentComments(live.id);
+ assert.equal(calls,budget+1);assert.equal(guest.authorId,one.authorId);
+ assert.equal(guest.authorName,"Jay");assert.equal(guest.face.via.host,"a");
+ assert.equal(guest.face.voice,"warm");assert.equal(guest.face.attitude,"friendly");
+ assert(last.includes("recognized exchange") && last.includes("great song"));
+ for(const leaked of ["offstage topic","private","hidden opinion","hidden project","from other identity","alt only","audition","old coworker"]) assert(!last.includes(leaked),leaked);
+ assert(faces.visitors("user","u").some(v=>v.id===guest.authorId));
+ assert(!faces.visitors("user","x").some(v=>v.id===guest.authorId));
+ await none(live);
+ const soon=mine("too soon");await none(soon);
+ elapsed=2*86400000;
+ const msg=talk(guest,"still around?");
+ response={text:"yep"};
+ engine.replyToNeighbor(live,msg.id,guest.authorName);
+ await engine.runCircle(take(),live);
+ const answer=store.loadMomentComments(live.id).at(-1);
+ assert.equal(answer.replyToCommentId,msg.id);
+ assert.equal(answer.authorId,guest.authorId);assert.equal(queue().length,0);
+ assert(last.includes("still around?") && last.includes("count me in"));
+ // A reply need not reset the three-day interval for unsolicited visits.
+ elapsed=4*86400000;
+ const laterPost=mine("later visit");
+ response={text:"a new hello"};
+ const [again]=await engine.familiarComments(laterPost);
+ assert.equal(again.authorId,guest.authorId);
+ const lastMsg=talk(answer,"once more");
+ faces.quietFace(guest.authorId,true);
+ await engine.familiarComments(live,lastMsg.id,"Jay");
+ assert.equal(calls,budget+3);
+ faces.quietFace(guest.authorId,false);
+ state.writePaths({...state.readPaths(),sharedVisits:false});
+ await engine.familiarComments(live,lastMsg.id,"Jay");assert.equal(calls,budget+3);
+ for(const id of posts) store.deleteMomentPost(id);
+ elapsed=0;
+ state.writePaths(opts);
+ console.log("PASS: shared visitor, two distinct posts, alternate accounts, same-name collision, source deletion, cooldown, replies and one request");
+}
