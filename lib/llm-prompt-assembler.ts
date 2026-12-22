@@ -18,7 +18,7 @@ import { formatPromptTimestamp, getPromptTimestampOptionsForTimeContext, resolve
 import { loadMomentPosts } from "./moments-storage";
 import { loadCharacters } from "./character-storage";
 import { knownFriends } from "./familiar-faces";
-import { pathContext, readPaths, visibleNews } from "./life-path";
+import { devotion, pathContext, readPaths, visibleNews } from "./life-path";
 import { formatCharacterRelationsForPrompt, getCharacterWorldGroup } from "./character-world-storage";
 import { buildCharacterTimeContext, buildGroupTimeContext, type CharacterTimeContext } from "./character-time";
 import { formatShoppingPaymentRequestHistory } from "./shopping-payment-request";
@@ -1168,6 +1168,12 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
                 const news = visibleNews(character.id, world.memberIds, loadMomentPosts(), loadCharacters());
                 if (news) finalPayload.push({ role: "system", content: news, _debugMeta: { marker: "circle_news" } });
             }
+        }
+    }
+    if ((appId === "story" && !personalScene) || (appId === "moments" && !ownMoment)) {
+        const world = getCharacterWorldGroup(character.id);
+        if (readPaths().people.some(p=>p.devoted && p.id===character.id && p.world===world?.id)) {
+            finalPayload.push({role:"system",content:appId==="story" ? devotion : "评论只涉及日常、工作或普通友谊，禁止编造暧昧、绯闻或任何恋情。"});
         }
     }
     const together = appId === "chat" ? (typeof listeningRoomPrompt === "function" ? listeningRoomPrompt(character.id, history.at(-1)?.sessionId) : "") : "";
@@ -2360,6 +2366,12 @@ export function assembleGroupPromptPayload(input: GroupAssemblerInput): LLMMessa
         }
     }
 
+    const selected = readPaths().people.filter(p=>p.devoted);
+    if (selected.length) {
+        const names = members.filter(({character}) => selected.some(p=>p.id===character.id &&
+            p.world===getCharacterWorldGroup(character.id)?.id)).map(m=>m.character.name);
+        if (names.length) finalPayload.push({role:"system",content:"仅适用于"+JSON.stringify(names)+"。"+devotion});
+    }
     return finalPayload;
 }
 

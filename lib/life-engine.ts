@@ -1,3 +1,4 @@
+import { tickFriends } from "./circle-friends";
 import { publicAudience, sharing } from "./shared-visitors";
 import { writeVisitors } from "./familiar-faces";
 import { loadCharacters } from "./character-storage";
@@ -8,7 +9,7 @@ import { characterMatchesChatScope, loadChatScope } from "./chat-scope-storage";
 import { addMomentComment, addPendingReaction, loadMomentComments, loadMomentPosts, loadMomentsConfig, loadPendingReactions, toggleMomentLike } from "./moments-storage";
 import type { MomentPost, PendingReaction } from "./moments-types";
 import { sendLLMRequest } from "./chat-engine";
-import { advanceDay, excluded, findPath, later, pathsChanged, readPaths, savePath, type Path } from "./life-path";
+import { devotion, advanceDay, excluded, findPath, later, pathsChanged, readPaths, savePath, type Path } from "./life-path";
 
 let busy = false;
 export function lifeBusy() { return busy; }
@@ -36,7 +37,10 @@ export async function familiarComments(post: MomentPost, parent?: string, target
     }
 }
 
-async function ask(id: string, instruction: string, data: unknown) {
+export async function ask(id: string, instruction: string, data: unknown) {
+    const policy = id && findPath(id,getCharacterWorldGroupId(id)||"");
+    if (policy && policy.devoted) instruction += data && typeof data==="object" && "familiar" in data
+        ? "。所有人只谈普通友情和工作，不制造暧昧或恋情。" : "。"+devotion;
     const slot = resolveBinding(loadBindingConfig(), id || undefined, "moments");
     const api = loadApiConfigs().find(c => c.id === slot.apiConfigId);
     if (!api) throw new Error("请先配置朋友圈使用的 API。");
@@ -49,7 +53,7 @@ async function ask(id: string, instruction: string, data: unknown) {
 }
 
 export async function suggestPath(p: Path) {
-    if (busy || p.nextScenes?.length || loadChatScope().chatAccountId) return;
+    if (busy || p.calm || findPath(p.id,p.world)?.calm || p.nextScenes?.length || loadChatScope().chatAccountId) return;
     const actor = loadCharacters().find(c => c.id === p.id);
     if (!actor || getCharacterWorldGroupId(p.id) !== p.world) return;
     lock(true);
@@ -83,13 +87,14 @@ export async function suggestPath(p: Path) {
 
 export function tickLife() {
     if (busy || document.hidden || document.activeElement?.matches("textarea,input,[contenteditable=true]")) return;
-    const due = readPaths().people.filter(p => p.pace > 0 && p.next <= Date.now() && !p.idea && !p.error)
+    tickFriends(ask);
+    const due = readPaths().people.filter(p => p.pace > 0 && p.next <= Date.now() && (p.calm || (!p.idea && !p.error)))
         .sort((a,b) => a.next-b.next);
     if (!due.length || loadChatScope().chatAccountId) return;
     const p = due.find(item => getCharacterWorldGroupId(item.id) === item.world && characterMatchesChatScope(item.id)
         && loadCharacters().some(c=>c.id===item.id));
     if (!p) return;
-    if (p.days >= 2 && !p.nextScenes?.length) void suggestPath(p);
+    if (!p.calm && p.days >= 2 && !p.nextScenes?.length) void suggestPath(p);
     else savePath(advanceDay(p));
 }
 
@@ -177,7 +182,7 @@ export async function runCircle(task: PendingReaction, post: MomentPost) {
                 {...base, me:actor.name, personality:(actor.personality || actor.briefPersona || actor.persona).slice(0,800),
                     mood:path?.log.filter(e=>e.kind==="day" && Date.now()-e.at<86400000).at(-1)?.text.split("。")[1],
                     author:parent ? actor.name : other.name, other:other.name, relation:relation?.label,canLike,canSpeak});
-            if (!valid()) return;
+            if (!valid() || !!findPath(id,group?.id || "")?.devoted !== !!path?.devoted) return;
             const current = loadMomentPosts().find(p=>p.id===post.id)!;
             if (canLike && answer.like===true && !current.likes.some(l=>l.authorType==="character" && l.authorId===id))
                 toggleMomentLike(post.id,"character",id);
