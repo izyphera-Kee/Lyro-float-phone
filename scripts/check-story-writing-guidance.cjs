@@ -25,6 +25,8 @@ async function main() {
   let onTimelineRead;
   const reply = "*他期待着见面。*\n\n**他记住了约定。**";
   const engine = load("lib/story-engine.ts", {
+    "./story-illustration": { stripStoryIllustrationBlock: text => text, storyIllustrationSettingsForRound: () => undefined },
+    "./story-compat": load("lib/story-compat.ts", {}),
     "./shown-image": {...images,loadShownImageDataUrl:async()=>"data:image/png;base64,cmVmZXJlbmNl"},
     "./character-storage": { loadCharacters: () => characters },
     "./settings-storage": { loadBindingConfig: () => ({ characterBindings: [] }), resolveBinding: () => ({ apiConfigId: "api" }),

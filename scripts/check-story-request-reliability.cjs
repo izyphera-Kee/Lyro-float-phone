@@ -15,6 +15,7 @@ const mod = {exports: {}};
 let attempts = 0, fallback = 0, streamError;
 const context = {module: mod, exports: mod.exports, TextDecoder, console: {warn(){}},
   createSseJsonParser: parserModule.exports.createSseJsonParser,
+  extractFinishReason: () => undefined, extractUsage: () => undefined, mergeUsage: value => value,
   stripHallucinatedTimestamps: text => text,
   parseProviderStreamDelta: (_kind, data) => ({content: data.choices?.[0]?.delta?.content || data.text || '', reasoning: ''}),
   sendLLMStreamRequest: async () => {attempts++; throw streamError;},

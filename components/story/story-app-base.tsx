@@ -1888,7 +1888,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
         setMessages(loadStoryMessages(sessionId)); // 按会话从存储重读，杜绝跨会话串消息
       }
       setStorageVersion((value) => value + 1);
-      storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt);
+      storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId);
 
       const memoryCharacterIds = currentSession?.participantIds?.length ? currentSession.participantIds : [characterId];
       const storyCharacters = memoryCharacterIds
@@ -1986,7 +1986,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       }, true);
       if (activeSessionIdRef.current === sessionId) setMessages(loadStoryMessages(sessionId));
       setStorageVersion((value) => value + 1);
-      storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt);
+      storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId);
 
       if (!session.independentStory) {
         for (const id of session.participantIds?.length ? session.participantIds : [characterId]) {
@@ -2458,7 +2458,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       }
       if (activeSessionIdRef.current === sessionId) setMessages(loadStoryMessages(sessionId));
       setStorageVersion(v => v + 1);
-      if (assistantMessage) storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt);
+      if (assistantMessage) storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId);
     } catch (error) {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
       const errText = error instanceof Error ? error.message : "重试失败，请稍后再试。";

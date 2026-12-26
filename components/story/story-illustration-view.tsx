@@ -92,7 +92,7 @@ export function StoryIllustrationView({ leadId, illustration, pending, onRegener
       <ShownImage mediaRef={mediaRef} alt="本轮剧情插图" />
     </button> : pending ? <div className="story-illustration-pending" role="status">画面生成中…</div> : illustration?.state === "failed" ?
       <div className="story-illustration-failure">
-        <span>剧情图未生成</span>
+        <span>{original ? "剧情图未生成" : illustration.missingPlan ? "本轮缺少画面描述" : "配图信息不完整"}</span>
         {!selecting && <button type="button" onPointerDown={event => event.stopPropagation()} onClick={openEditor}>重试图片</button>}
       </div> : null}
     {mediaRef && !selecting && <ImageFavoriteButton category="story" sourceId={`${sourceId ?? mediaRef}:${mediaRef}`} mediaUrl={mediaRef} title="剧情插图" description={original?.description} participantIds={[...new Set([leadId,...participantIds])]} chatAccountId={null} userIdentityId={identityId} />}

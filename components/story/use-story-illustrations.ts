@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { retainImageProducts, storyProductSource } from "@/lib/generated-image-products";
-import { generateStoryIllustrationImage } from "@/lib/story-illustration";
-import { loadStoryGlobalSettings, loadStoryGroups, loadStorySessions, saveStoryIllustration, storyReplyVersion,
+import { generateStoryIllustrationImage, recoverStoryPlan } from "@/lib/story-illustration";
+import { loadStoryGlobalSettings, loadStoryGroups, loadStorySessions, loadStoryMessages, saveStoryIllustration, storyReplyVersion,
   type StoryIllustrationDetails, type StoryMessage } from "@/lib/story-storage";
 
 function illustrationKey(message: StoryMessage) {
@@ -13,17 +13,34 @@ export function useStoryIllustrations(onChange: (sessionId: string) => void) {
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
   useEffect(() => () => { for (const job of jobs.current.values()) job.abort(); }, []);
 
-  async function generate(message: StoryMessage, details: StoryIllustrationDetails, extraPrompt?: string) {
+  async function generate(message: StoryMessage, details: StoryIllustrationDetails | undefined, extraPrompt?: string, apiId?: string) {
     const key = illustrationKey(message);
     if (jobs.current.has(key)) throw new Error("本轮图片正在生成。");
     const session = loadStorySessions().find(item => item.id === message.sessionId);
     if (!session) throw new Error("找不到这段剧情。");
-    details = { ...details, participantIds: [...new Set([session.characterId, ...(session.participantIds ?? [])])] };
     const version = storyReplyVersion(message);
     const job = new AbortController();
     jobs.current.set(key, job);
     setPending(current => new Set(current).add(key));
     try {
+      if (!details) {
+        const settings = loadStoryGlobalSettings().illustration;
+        if (!apiId || !settings?.enabled || !settings.recoverMissing || !message.illustration?.missingPlan) return;
+        const plan = await recoverStoryPlan(apiId, version.rawContent, settings, session.characterId,
+          session.participantIds, session.ownerType, job.signal);
+        const current = loadStoryMessages(session.id).find(item => item.id === message.id);
+        const latest = loadStoryGlobalSettings().illustration;
+        if (job.signal.aborted || !current || storyReplyVersion(current).id !== version.id
+          || !current.illustration?.missingPlan || !latest?.enabled || !latest.recoverMissing
+          || latest.skipNsfw !== settings.skipNsfw || latest.referenceMode !== settings.referenceMode
+          || latest.includeUserReference !== settings.includeUserReference) return;
+        if (plan && !plan.details) return;
+        if (!saveStoryIllustration(message.id, version.id, version.rawContent, plan)) return;
+        onChange(session.id);
+        if (!plan?.details) return;
+        details = plan.details;
+      }
+      details = { ...details, participantIds: [...new Set([session.characterId, ...(session.participantIds ?? [])])] };
       const mediaRef = await generateStoryIllustrationImage(session.characterId, details, extraPrompt, job.signal);
       if (job.signal.aborted) return;
       await retainImageProducts([{ id: JSON.stringify([message.id, version.id, mediaRef]), source: "story", mediaRef,
@@ -46,9 +63,11 @@ export function useStoryIllustrations(onChange: (sessionId: string) => void) {
     }
   }
 
-  function schedule(message: StoryMessage, extraPrompt?: string) {
+  function schedule(message: StoryMessage, extraPrompt?: string, apiId?: string) {
     const details = message.illustration?.details;
-    if (details) void generate(message, details, extraPrompt).catch(() => {});
+    if (details || (message.illustration?.missingPlan && loadStoryGlobalSettings().illustration?.recoverMissing)) {
+      void generate(message, details, extraPrompt, apiId).catch(() => { /* Retry remains manual. */ });
+    }
   }
 
   function regenerate(message: StoryMessage, details: StoryIllustrationDetails) {

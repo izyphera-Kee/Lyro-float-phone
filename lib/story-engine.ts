@@ -1,3 +1,4 @@
+import { storyRequest, storyRoutes, storyVoice, unexpectedLead } from "./story-compat";
 import { loadShownImageDataUrl, STORY_REFERENCE_IMAGE_CONTEXT, formatStoryImageInput } from "./shown-image";
 import { loadCharacters } from "./character-storage";
 import {
@@ -27,6 +28,14 @@ import { MacroEngine } from "./macro-engine";
 import { formatCharacterRelationsForPrompt } from "./character-world-storage";
 import { formatPromptTimestamp } from "./prompt-time";
 import { throwIfAborted } from "./abort-utils";
+
+function rule(content: string): LLMMessage {
+  return { role: "system", content, _debugMeta: { marker: "story-rules" } };
+}
+
+function illustrationRules(...args: Parameters<typeof buildStoryIllustrationMessages>) {
+  return buildStoryIllustrationMessages(...args).map(message => rule(String(message.content)));
+}
 
 const DEFAULT_STORY_FOLD_TAGS = "think,thinking,summary,story_status,story_theater";
 const DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS = "think,thinking,story_theater";
@@ -118,6 +127,10 @@ function buildStorySettingsPrompt(
     ...(effective.customPromptEntries || []).filter((item) => item.enabled && item.content.trim()).map((item) => `专属条目【${item.name || "未命名"}】：${item.content.trim()}`),
     effective.statusGenerationEnabled !== false ? (status?.prompt?.trim() || "") : "",
     effective.theaterGenerationEnabled !== false ? (theater?.prompt?.trim() || "") : "",
+    effective.statusGenerationEnabled !== false && status?.prompt?.includes("<story_status>")
+      ? "用 <story_status> 和 </story_status> 包住实际状态内容，勿只写标题。" : "",
+    effective.theaterGenerationEnabled !== false && theater?.prompt?.includes("<story_theater>")
+      ? "用 <story_theater> 和 </story_theater> 包住小剧场正文，勿只写标题。" : "",
   ].filter(Boolean).join("\n");
 }
 
@@ -129,6 +142,7 @@ export type StoryGenerationResult = {
   parserVersion: number;
   illustration?: StoryIllustration;
   promptMessages: LLMMessage[];
+  apiId: string;
   model: string;
   presetName: string;
 };
@@ -281,53 +295,78 @@ export async function generateStoryCompletion(
   throwIfAborted(options?.signal);
   if (options?.retryInstruction?.trim()) {
     llmMessages.push({
-      role: "system",
+      role: "system", _debugMeta: { marker: "story-rules" },
       content: `【本次重新生成额外要求】\n${options.retryInstruction.trim()}\n只在本次重新生成中遵守；不要复述、解释或向用户展示这段隐藏要求。`,
     });
   }
   const illustrationSettings = storyIllustrationSettingsForRound(options?.globalSettings?.illustration, options?.round);
   if (illustrationSettings) {
-    llmMessages.push(...buildStoryIllustrationMessages(illustrationSettings, characterId, options?.participantIds));
+    llmMessages.push(...illustrationRules(illustrationSettings, characterId, options?.participantIds));
   }
 
   const sourceSession = loadStorySessions().find(item=>item.id === history[0]?.sessionId);
   const userIdentity = sourceSession?.facingIdentity !== undefined ? sourceSession.facingIdentity : resolveUserIdentity(characterId, "story");
   const macroEngine = new MacroEngine(character.name, userIdentity?.name ?? "用户");
-  let rawOutput: string;
-  const onRequestStart = () => options?.onProgress?.("等待接口回复");
-  if (options?.globalSettings?.streamingEnabled) {
+  const routes = storyRoutes(apiConfig, loadApiConfigs(), options?.settings?.backupApiIds, Boolean(history.at(-1)?.imageRef));
+  let used = apiConfig;
+  let sent = llmMessages;
+  let rawOutput = "";
+  for (const route of routes) {
+    throwIfAborted(options?.signal);
+    used = route;
+    sent = storyRequest(llmMessages, route, route === apiConfig ? options?.settings?.modelFamily : "auto");
     let receivedDelta = false;
     let receivedReasoning = false;
     try {
-      const streamed = await sendLLMStreamRequest(apiConfig, preset, llmMessages, regexes, {
-        characterName: character.name,
-      }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal }, {
-        onReasoningDelta: () => {
-          if (!receivedReasoning && !receivedDelta) options.onProgress?.("已收到推理，等待正文");
-          receivedReasoning = true;
-        },
-        onDelta: (text) => {
-          receivedDelta = true;
-          options.onDelta?.(text);
-        },
-      });
-      rawOutput = streamed.content;
+      const onRequestStart = () => options?.onProgress?.(route === apiConfig ? "等待接口回复" : "正在使用备用线路 · " + route.defaultModel);
+      if (options?.globalSettings?.streamingEnabled) {
+        try {
+          const streamed = await sendLLMStreamRequest(route, preset, sent, regexes, {
+            characterName: character.name,
+          }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal }, {
+            onReasoningDelta: () => {
+              if (!receivedReasoning && !receivedDelta) options.onProgress?.("已收到推理，等待正文");
+              receivedReasoning = true;
+            },
+            onDelta: (text) => {
+              receivedDelta = true;
+              options.onDelta?.(text);
+            },
+          });
+          rawOutput = streamed.content;
+        } catch (error) {
+          // Only an explicit SSE incompatibility can fall back once to a plain
+          // request. Network/timeout failures and any reasoning or text never retry.
+          if (receivedDelta || receivedReasoning || options.signal?.aborted || !shouldFallbackFromStreamError(error)) throw error;
+          rawOutput = await sendLLMRequest(route, preset, sent, regexes, {
+            characterName: character.name,
+          }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
+        }
+      } else {
+        // 关闭逐字显示时仍优先使用流式传输，在后台收齐全文后一次性展示，避免 iOS 长请求超时。
+        rawOutput = await sendLLMRequestPreferStream(route, preset, sent, regexes, {
+          characterName: character.name,
+        }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
+      }
+      break;
     } catch (error) {
-      // Only an explicit SSE incompatibility can fall back once to a plain
-      // request. Network/timeout failures and any reasoning or text never retry.
-      if (receivedDelta || receivedReasoning || options.signal?.aborted || !shouldFallbackFromStreamError(error)) throw error;
-      rawOutput = await sendLLMRequest(apiConfig, preset, llmMessages, regexes, {
-        characterName: character.name,
-      }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
+      // Retry only an actual HTTP rejection before any output, never a
+      // timeout, SSE error, interrupted generation or user cancellation.
+      if (receivedDelta || receivedReasoning || options?.signal?.aborted || route === routes.at(-1)
+        || !(error instanceof ChatEngineError) || ![429, 503].includes(error.httpStatus ?? 0)) throw error;
     }
-  } else {
-    // 关闭逐字显示时仍优先使用流式传输，在后台收齐全文后一次性展示，避免 iOS 长请求超时。
-    rawOutput = await sendLLMRequestPreferStream(apiConfig, preset, llmMessages, regexes, {
-      characterName: character.name,
-    }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
   }
-
-  const parsed = parseStoryResponse(stripStoryIllustrationBlock(rawOutput), regexes, {
+  throwIfAborted(options?.signal);
+  const single = options?.storyOwnerType !== "group" && !options?.participantIds?.some(id => id !== characterId);
+  const storyText = stripStoryIllustrationBlock(rawOutput)
+    .replace(/<(\/?)story[-_](status|theater)\s*>/gi, (_, end, tag) => "<" + end + "story_" + tag.toLowerCase() + ">");
+  const visible = stripContextExcludedTags(storyText, "think,thinking,reasoning,analysis,story_status,story_theater,summary");
+  if (!visible.trim()) throw new ChatEngineError("没有收到剧情正文，请重试。");
+  if (single && options?.settings?.guardIdentity !== false && unexpectedLead(visible, character.name,
+    sent.map(m => typeof m.content === "string" ? m.content : m.content.map(part => part.type === "text" ? part.text : "").join("")).join("\n"))) {
+    throw new ChatEngineError("疑似主角姓名错位，这次回复未保存。可用指令重试，或在剧情设置中关闭姓名检查。");
+  }
+  const parsed = parseStoryResponse(storyText, regexes, {
     summaryTag,
     foldTags: effectiveFoldTags,
     macroEngine,
@@ -340,8 +379,9 @@ export async function generateStoryCompletion(
     regexSignature,
     parserVersion: STORY_PARSER_VERSION,
     illustration: illustrationSettings ? readStoryIllustration(rawOutput, illustrationSettings, characterId, options?.participantIds, options?.storyOwnerType) : undefined,
-    promptMessages: llmMessages,
-    model: apiConfig.defaultModel,
+    promptMessages: sent,
+    model: used.defaultModel,
+    apiId: used.id,
     presetName: preset?.name || "默认预设",
   };
 }
@@ -435,7 +475,7 @@ async function buildStoryPromptMessages(
   // Keep the newest plot state even when older full prose no longer fits the
   // transport budget. Never rewrite or delete the saved story messages.
   const latestSummary = [...history].reverse().find(message => message.role === "assistant" && message.storySummary?.trim())?.storySummary;
-  if (latestSummary?.trim()) messages.push({ role: "system", content: `# 最近剧情状态\n以下为本会话最近保存的剧情总结；后续用户输入优先于此总结。\n${latestSummary.trim()}` });
+  if (latestSummary?.trim()) messages.push({ role: "system", content: `# 最近剧情状态\n这是本线最近保存的摘要。后续聊天、剧情动作和用户新输入优先，已完成的约定不要重复演一遍。\n${latestSummary.trim()}` });
   const shownImage = history.at(-1);
   if (shownImage?.role === "user" && shownImage.imageRef) {
     const url = await loadShownImageDataUrl(shownImage.imageRef);
@@ -501,13 +541,22 @@ async function buildStoryPromptMessages(
     });
   }
   if (independent) {
-    messages.push({ role: "system", content: `# 独立剧情隔离规则\n本分线只使用角色基础设定、已绑定世界书${openingSnapshot ? "、用户允许的开场最近记忆快照" : ""}和本分线内已经发生的内容。${openingSnapshot ? "开场快照是唯一允许的外部经历参考，不补入创建之后的新记忆。" : "不得读取或推断角色短期记忆。"}不得额外读取核心记忆、长期记忆、日程、关系网、住宅状态、线上私聊/群聊、悬浮小手机内容或其他剧情分线。世界书属于世界设定，仍然有效。` });
+    messages.push({ role: "system", _debugMeta: { marker: "story-rules" }, content: `# 独立剧情隔离规则\n本分线只使用角色基础设定、已绑定世界书${openingSnapshot ? "、用户允许的开场最近记忆快照" : ""}和本分线内已经发生的内容。${openingSnapshot ? "开场快照是唯一允许的外部经历参考，不补入创建之后的新记忆。" : "不得读取或推断角色短期记忆。"}不得额外读取核心记忆、长期记忆、日程、关系网、住宅状态、线上私聊/群聊、悬浮小手机内容或其他剧情分线。世界书属于世界设定，仍然有效。` });
   }
-  if (settingsPrompt) messages.push({ role: "system", content: settingsPrompt });
+  if (!isEnsemble) {
+    messages.push(rule(storyVoice(character.name, userIdentity?.name ?? "用户", settings)));
+  }
+  if (!independent) {
+    const tag = preset?.story_summary_tag?.trim() || "summary";
+    if (/^[a-zA-Z_][\w.-]*$/.test(tag)) {
+      messages.push(rule("正文及附加内容后用 <" + tag + ">…</" + tag + "> 简短记录本轮实际发生的事，按角色姓名区分双方，保留地点、约定和最新进展。不要将小剧场、推测或旧事当成本轮经历。"));
+    }
+  }
+  if (settingsPrompt) messages.push(rule(settingsPrompt));
   if (!independent && settings?.floatingPhoneInContext && floatingChatContext?.trim()) {
     messages.push({ role: "system", content: `# 悬浮小手机最近线上聊天\n以下记录用于衔接线上与线下剧情，不要逐字复述：\n${floatingChatContext.trim()}` });
   }
-  messages.push({ role: "system", content: buildStoryBodyFormatPrompt(settings) });
+  messages.push(rule(buildStoryBodyFormatPrompt(settings)));
   return messages;
 }
 
@@ -540,10 +589,10 @@ export async function previewStoryPromptPayload(
   );
   const illustrationSettings = storyIllustrationSettingsForRound(options?.globalSettings?.illustration, options?.round);
   if (illustrationSettings) {
-    llmMessages.push(...buildStoryIllustrationMessages(illustrationSettings, characterId, options?.participantIds));
+    llmMessages.push(...illustrationRules(illustrationSettings, characterId, options?.participantIds));
   }
   return {
-    messages: previewMessagesForApi(apiConfig, preset, llmMessages),
+    messages: previewMessagesForApi(apiConfig, preset, storyRequest(llmMessages, apiConfig, options?.settings?.modelFamily)),
     characterName: character.name,
     model: apiConfig.defaultModel,
     presetName: preset?.name || "默认预设",
