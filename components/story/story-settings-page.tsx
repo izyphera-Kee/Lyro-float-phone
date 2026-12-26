@@ -8,6 +8,7 @@ import { CustomStatusFrame } from "@/components/chat/custom-status-frame";
 import { StoryPaginationManager, type StoryBranchCreateInput } from "@/components/story/story-pagination-manager";
 import { StoryImageReferenceChoice } from "./story-image-reference-choice";
 import { StoryProducts } from "./story-products";
+import { loadApiConfigs, loadBindingConfig, resolveBinding } from "@/lib/settings-storage";
 import { resolveStoryIllustrationReferences } from "@/lib/story-illustration";
 import { downloadFile } from "@/lib/download-utils";
 import type { Character } from "@/lib/character-types";
@@ -249,6 +250,8 @@ function StoryIllustrationSettingsFields({ settings, isGroup, characterId, onCha
     {(isGroup ? settings.referenceMode === "depicted" : hasReference) &&
       <ToggleRow title="合照时加入用户参考图" checked={settings.includeUserReference === true}
         onChange={includeUserReference => onChange({ ...settings, includeUserReference })} />}
+    <ToggleRow title="自动补全缺失的画面描述" detail="仅在配图轮次缺少描述时，用刚才的文字线路在后台补写一次，可能产生额外费用。明确跳过的画面不会补写。"
+      checked={settings.recoverMissing === true} onChange={recoverMissing => onChange({ ...settings, recoverMissing })} />
     <ToggleRow title="生图前跳过 NSFW 场景" checked={settings.skipNsfw === true}
       onChange={skipNsfw => onChange({ ...settings, skipNsfw })} />
     <p className="story-settings-note">到设定轮数时，文字模型随正文一起写画面描述和场景判定，符合条件时再调用图片模型。自动配图默认使用 4:3 横向构图和已启用的角色参考图。</p>
@@ -533,6 +536,15 @@ export function StorySettingsPage(props: StorySettingsPageProps) {
   }, [props.activeSessionId, props.uiPrefs.customFontUrl]);
   const selectedSession = props.ownerSessions.find((item) => item.id === props.activeSessionId);
   const independentStory = selectedSession?.independentStory === true;
+  const routeOwner = selectedSession?.characterId || props.activeCharacterId;
+  const { primary, alternatives } = useMemo(() => {
+    const active = resolveBinding(loadBindingConfig(), routeOwner, "story").apiConfigId;
+    const configs = loadApiConfigs();
+    return { primary: configs.find(api => api.id === active),
+      alternatives: configs.filter(api => api.id !== active && api.defaultModel && api.apiKey) };
+  }, [routeOwner]);
+  const backups = (normalized.backupApiIds || []).filter(id => alternatives.some(api => api.id === id)).slice(0, 2);
+  const group = selectedSession?.ownerType === "group" || (!selectedSession && Boolean(props.activeGroupId));
 
   const patchSettings = (updates: Partial<StoryCharacterSettings>) => {
     props.onSettingsChange({ ...normalized, ...updates });
@@ -547,7 +559,7 @@ export function StorySettingsPage(props: StorySettingsPageProps) {
     const preset: StorySettingsPreset = {
       id,
       name,
-      settings: JSON.parse(JSON.stringify(normalized)) as StoryCharacterSettings,
+      settings: JSON.parse(JSON.stringify({ ...normalized, backupApiIds: undefined })) as StoryCharacterSettings,
       uiPrefs: JSON.parse(JSON.stringify(props.uiPrefs)) as StoryUiPrefs,
       globalSettings: {
         ...props.globalSettings,
@@ -570,7 +582,7 @@ export function StorySettingsPage(props: StorySettingsPageProps) {
   const applySettingsPreset = () => {
     const preset = settingsPresets.find((item) => item.id === activeSettingsPresetId);
     if (!preset) return;
-    props.onSettingsChange(JSON.parse(JSON.stringify(preset.settings)) as StoryCharacterSettings);
+    props.onSettingsChange({ ...JSON.parse(JSON.stringify(preset.settings)), backupApiIds: normalized.backupApiIds });
     props.onUiPrefsChange(JSON.parse(JSON.stringify(preset.uiPrefs)) as StoryUiPrefs);
     props.onGlobalSettingsChange({
       ...preset.globalSettings,
@@ -726,6 +738,45 @@ export function StorySettingsPage(props: StorySettingsPageProps) {
             checked={props.globalSettings.timeAware}
             onChange={(timeAware) => props.onGlobalSettingsChange({ ...props.globalSettings, timeAware })}
           />
+        </SettingCard>
+
+        <SettingCard title="剧情线路与叙事" hint={primary ? "当前文字线路 · " + (primary.name || primary.provider) + " / " + primary.defaultModel : "请先在绑定管理中选择剧情文字线路"}>
+          <label className="story-settings-field">
+            <span>提示词适配</span>
+            <select value={normalized.modelFamily ?? "auto"} onChange={event => patchSettings({ modelFamily: event.target.value as StoryCharacterSettings["modelFamily"] })}>
+              <option value="auto">自动识别</option><option value="claude">Claude</option>
+              <option value="gemini">Gemini · Neon / Hydrogen</option>
+              <option value="deepseek">DeepSeek</option><option value="generic">通用 · 保留原顺序</option>
+            </select>
+          </label>
+          {!group && <>
+            <label className="story-settings-field">
+              <span>角色叙述视角</span>
+              <select value={normalized.narrator ?? "inherit"} onChange={event => patchSettings({ narrator: event.target.value as StoryCharacterSettings["narrator"] })}>
+                <option value="inherit">沿用前文与文风</option>
+                <option value="first">第一人称「我」</option><option value="third">第三人称</option>
+              </select>
+            </label>
+            <ToggleRow title="检查主角姓名" detail="发现明显换名时，暂停保存本轮回复。多主角或化名剧情可关闭。"
+              checked={normalized.guardIdentity !== false} onChange={guardIdentity => patchSettings({ guardIdentity })} />
+          </>}
+          <details>
+            <summary>备用文字线路 · {backups.length ? "已选 " + backups.length + " 条" : "关闭"}</summary>
+            <p className="story-settings-note">仅对本分线生效。收到限流或服务不可用（429、503）且尚无输出时，按顺序向所选服务发送本轮上下文，可能产生费用。超时和断流请手动重试。</p>
+            {[0, 1].slice(0, backups.length ? 2 : 1).map(index =>
+              <label key={index} className="story-settings-field"><span>第{index + 1}备用线路</span>
+                <select value={backups[index] || ""} onChange={event => {
+                  const next = [...backups];
+                  if (event.target.value) next[index] = event.target.value;
+                  else next.splice(index);
+                  patchSettings({ backupApiIds: next });
+                }}>
+                  <option value="">关闭{index === 0 ? "备用线路" : ""}</option>
+                  {alternatives.filter(api => api.id !== backups[1 - index]).map(api =>
+                    <option key={api.id} value={api.id}>{api.name || api.provider} · {api.defaultModel}</option>)}
+                </select>
+              </label>)}
+          </details>
         </SettingCard>
 
         <SettingCard title="剧情生图">
