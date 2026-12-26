@@ -2,7 +2,7 @@
 // IndexedDB persistence for presets, world books, and regex configs.
 // Same pattern as chat-db.ts: in-memory cache + async fire-and-forget writes.
 
-import Dexie from "dexie";
+import Dexie, { liveQuery } from "dexie";
 import type { PresetConfig, WorldBookConfig, RegexConfig } from "./settings-types";
 
 // ── Database Schema ──────────────────────────────
@@ -213,4 +213,9 @@ export function writeRegexesCache(regexes: RegexConfig[]): void {
         await settingsDb.regexes.clear();
         await settingsDb.regexes.bulkPut(regexes);
     }).catch(err => console.warn("[SettingsDB] save regexes failed:", err));
+}
+
+// Optional book link. Only observe committed world book changes after explicit consent.
+export function watchCommittedBooks(onBooks: (rows: WorldBookConfig[]) => void, onError: () => void) {
+    return liveQuery(() => settingsDb.worldBooks.toArray()).subscribe({next: onBooks, error: onError});
 }
