@@ -61,6 +61,7 @@ export type StoryIllustrationSettings = {
   extraPrompt?: string;
   includeUserReference?: boolean;
   skipNsfw?: boolean;
+  recoverMissing?: boolean;
 };
 export const STORY_ILLUSTRATION_INTERVAL = 5;
 
@@ -71,6 +72,7 @@ function normalizeStoryIllustration(value?: StoryIllustrationSettings): StoryIll
     placement: value.placement === "middle" ? "middle" : "tail",
     descriptionPrompt: typeof value.descriptionPrompt === "string" ? value.descriptionPrompt.slice(0, 3000) : "",
     extraPrompt: typeof value.extraPrompt === "string" ? value.extraPrompt.slice(0, 3000) : "",
+    recoverMissing: value.recoverMissing === true,
     includeUserReference: value.includeUserReference === true, skipNsfw: value.skipNsfw === true };
 }
 
@@ -417,6 +419,10 @@ export type StoryPromptEntry = {
 };
 
 export type StoryCharacterSettings = {
+  narrator?: "inherit" | "first" | "third";
+  modelFamily?: "auto" | "claude" | "gemini" | "deepseek" | "generic";
+  backupApiIds?: string[];
+  guardIdentity?: boolean;
   presetName?: string;
   extraPrompt?: string;
   customPromptEntries?: StoryPromptEntry[];
@@ -554,6 +560,7 @@ export type StoryIllustrationDetails = {
 };
 
 export type StoryIllustration = ({ state: "ready"; mediaRef: string } | { state: "failed" }) & {
+  missingPlan?: boolean;
   details?: StoryIllustrationDetails;
 };
 export type StoryReplyContent = Pick<StoryMessage, "rawContent" | "renderedContent" | "storySummary" | "regexSignature" | "parserVersion" | "illustration">;
@@ -937,7 +944,7 @@ export function createOrGetStorySession(characterId: string, options: CreateStor
     foldTags: base?.foldTags ?? "think,thinking,story_status,story_theater",
     contextExcludedTags: base?.contextExcludedTags ?? "think,thinking,story_theater",
     customCSS: base?.customCSS,
-    settings: base?.settings ? { ...base.settings } : undefined,
+    settings: base?.settings ? { ...base.settings, backupApiIds: undefined } : undefined,
     uiPrefs: base?.uiPrefs ? { ...base.uiPrefs } : {},
   };
   if (!options.deferPersistence) {

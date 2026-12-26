@@ -101,7 +101,7 @@ import { armShortcutContinuation, SHORTCUT_VISION_OFF_NOTE, type ShortcutContinu
 
 
 export class ChatEngineError extends Error {
-    constructor(message: string) {
+    constructor(message: string, readonly httpStatus?: number) {
         super(message);
         this.name = "ChatEngineError";
     }
@@ -899,7 +899,7 @@ export async function sendLLMStreamRequest(
         const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
         if (!response.ok) {
             const errorText = await response.text();
-            throw new ChatEngineError(`API Stream Error ${response.status}: ${errorText}`);
+            throw new ChatEngineError(`API Stream Error ${response.status}: ${errorText}`, response.status);
         }
         // 流式路径收集思维链原文：readSseStream 只通过 onReasoningDelta 回调透传，
         // 不额外包一层的话日志里就只有清洗后的回复正文，思维链被吞。
@@ -1099,7 +1099,7 @@ export async function sendLLMRequest(
 
         if (!response.ok) {
             const errorText = await response.text();
-            throw new ChatEngineError(`API Error ${response.status}: ${errorText}`);
+            throw new ChatEngineError(`API Error ${response.status}: ${errorText}`, response.status);
         }
 
         const data = await response.json();
