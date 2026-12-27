@@ -1,5 +1,6 @@
 "use client";
 import { type CSSProperties, useEffect, useRef, useState } from "react";
+import Dexie from "dexie";
 import { isChatHandoffBusy } from "./chat/chat-room";
 import { isStoryHandoffBusy } from "./story/story-app-base";
 import { isFollowUpHandoffBusy } from "@/lib/follow-up-service";
@@ -9,6 +10,11 @@ function enabled() {
   try { return localStorage.getItem("float.link.save.v3") === "1" && localStorage.getItem("float.link.parked.v1") !== "1"; }
   catch { return false; }
 }
+function replyBusy(){
+  return isChatHandoffBusy() || isStoryHandoffBusy() || isFollowUpHandoffBusy() || kvKeysWithPrefix("chat-generating:").some(key=>{
+    try{return Date.now()-Number(JSON.parse(kvGet(key)||"{}").startedAt)<300000;}catch{return false;}
+  });
+}
 function blockedBy(leaving=false, idleComposer=false):string {
   if(!navigator.onLine)return "等待联网后保存。";
   if((!leaving && document.hidden) || document.querySelector("[data-progress-check]"))return "等待回到 Float 后保存。";
@@ -17,9 +23,7 @@ function blockedBy(leaving=false, idleComposer=false):string {
     return "正在等待弹窗关闭、通话或生成结束。";
   if([...document.querySelectorAll<HTMLMediaElement>("audio,video")].some(m=>!m.paused && !m.ended && !(m.muted && m.loop)))
     return "正在播放声音或视频，暂停后再保存。";
-  if(isChatHandoffBusy() || isStoryHandoffBusy() || isFollowUpHandoffBusy() || kvKeysWithPrefix("chat-generating:").some(key=>{
-    try{return Date.now()-Number(JSON.parse(kvGet(key)||"{}").startedAt)<300000;}catch{return false;}
-  }))return "正在等待聊天、剧情或后台回复完成。";
+  if(replyBusy())return "正在等待聊天、剧情或后台回复完成。";
   return "";
 }
 function note(value:string){
@@ -27,6 +31,32 @@ function note(value:string){
     if(!value)localStorage.removeItem("float.link.note.v4");
     else if(localStorage.getItem("float.link.note.v4")!==value)localStorage.setItem("float.link.note.v4",value);
   }catch{}
+}
+
+// A hint only. No keystrokes, record contents, or database scans are needed.
+// The handoff page checks the actual data even when this hint was never set.
+const changedKey="float.link.changed.v1";
+function manualBadge():Badge{
+  const at=Number(localStorage.getItem("float.link.at.v3"));
+  const direct=localStorage.getItem("float.link.guard.v3")!=="1";
+  const failed=localStorage.getItem("float.link.error.v3")==="1";
+  const dirty=localStorage.getItem(changedKey);
+  const state=failed?"存档未确认":dirty==="during"?"新进度待核对":dirty?"有新进度未存档":"手动存档";
+  return {text:(direct?"本机直开":"本机可聊")+" · "+state+(at>0 && Number.isFinite(at)?" · 上次 "+receiptTime(at):""),
+    color:failed || dirty?"#995400":"#376269"};
+}
+function watchMessages(running:{current:boolean},display:(badge:Badge)=>void){
+  function committed(parts:object){
+    if(!Object.keys(parts).some(part=>/^idb:\/\/AiPhone(Chat|Story)DB\/messages\//.test(part)))return;
+    try{
+      const next=running.current?"during":"after";
+      if(localStorage.getItem(changedKey)===next)return;
+      localStorage.setItem(changedKey,next);
+      if(!running.current)display(manualBadge());
+    }catch{}
+  }
+  Dexie.on("storagemutated",committed);
+  return ()=>Dexie.on("storagemutated").unsubscribe(committed);
 }
 
 // Never render raw storage contents or treat an unacknowledged upload as saved.
@@ -78,7 +108,8 @@ function manualSave(display:(badge:Badge)=>void, running:{current:boolean}){
         if(disposed || !valid())return;
         if(tabs && tabs.length>1){reason="本机有多个 Float 窗口，请只留一个。";throw Error("tabs");}
         const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
-        const w=new Worker("/float-idle.mjs?v=65",{type:"module"});
+        localStorage.removeItem(changedKey);
+        const w=new Worker("/float-idle.mjs?v=66",{type:"module"});
         worker=w;
         type Result={away?:boolean;reason?:string;at?:number;omitted?:number;reasons?:Record<string,number>};
         const result=await new Promise<Result>(done=>{
@@ -100,7 +131,8 @@ function manualSave(display:(badge:Badge)=>void, running:{current:boolean}){
         localStorage.setItem("float.link.counts.v4",JSON.stringify(result.reasons||{}));
         localStorage.setItem("float.link.at.v3",String(result.at));
         note("");localStorage.removeItem("float.link.error.v3");
-        display({text:prefix+" · 已存档 "+receiptTime(result.at),color:"#16654c"});
+        const pendingCheck=!request.auto && !!localStorage.getItem(changedKey);
+        display({text:prefix+" · 已存档 "+receiptTime(result.at)+(pendingCheck?" · 新进度待核对":""),color:pendingCheck?"#995400":"#16654c"});
       });
     }catch{
       if(!disposed){
@@ -139,12 +171,10 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
     if(!enabled()){
       try{
         if(localStorage.getItem("float.link.manualHint.v5")==="1" && !localStorage.getItem("float.link.parked.v1")){
-            const at=Number(localStorage.getItem("float.link.at.v3"));
-            const direct=localStorage.getItem("float.link.guard.v3")!=="1";
-            const saved=at>0 && Number.isFinite(at);
-            const failed=localStorage.getItem("float.link.error.v3")==="1";
-            setBadge({text:(direct?"本机直开":"本机可聊")+(failed?" · 存档未确认":" · 手动存档")+(saved?" · 上次 "+receiptTime(at):""),color:failed?"#995400":"#376269"});
-            if(typeof navigator.locks?.request==="function")return holdSession();
+            setBadge(manualBadge());
+            const release=typeof navigator.locks?.request==="function"?holdSession():undefined;
+            const stop=watchMessages(manualBusy,setBadge);
+            return ()=>{stop();release?.();};
           }
       }catch{}
       return;
@@ -245,7 +275,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
           const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
           if(recover){earlyUsed=true;recover=false;}
           dirty=false;saving=true;refresh();
-          const w=new Worker("/float-idle.mjs?v=65",{type:"module"});job=w;
+          const w=new Worker("/float-idle.mjs?v=66",{type:"module"});job=w;
           type Result={away?:boolean;failed?:boolean;reason?:string;retry?:boolean; busy?:boolean;at?:number;omitted?:number;reasons?:Record<string,number>};
           const result=await new Promise<Result>(done=>{
             settleJob=()=>done({retry:true});
@@ -268,6 +298,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
           localStorage.setItem("float.link.omit.v3",String(result.omitted||0));
           localStorage.setItem("float.link.counts.v4",JSON.stringify(result.reasons||{}));
           localStorage.removeItem("float.link.error.v3");
+          localStorage.removeItem(changedKey);
           earlyUsed=false;recover=false;pendingView=dirty;
         });
       }catch{
@@ -299,6 +330,14 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
     };
   },[]);
   useEffect(()=>manualSave(setBadge,manualBusy),[]);
+  useEffect(()=>{
+    // Both the settings row and badge navigate out of the live application.
+    function checkLeave(event:Event){
+      if(manualBusy.current || replyBusy())event.preventDefault();
+    }
+    window.addEventListener("float-before-handoff",checkLeave);
+    return ()=>window.removeEventListener("float-before-handoff",checkLeave);
+  },[]);
   if(!badge || app || blocked)return null;
   const content=<>
     <i aria-hidden style={{flex:"none",width:7,height:7,borderRadius:"50%",background:"currentColor"}}/>
@@ -317,6 +356,12 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       ? <button type="button" style={{...style,pointerEvents:"auto",minHeight:44}} onClick={()=>retry.current?.()}>{content}</button>
       : <button type="button" disabled={badge.busy} aria-label={badge.busy?badge.text:badge.text+"，打开保存与换机"}
           style={{...style,pointerEvents:"auto",minHeight:36,cursor:"pointer"}}
-          onClick={()=>{if(!document.querySelector("[data-progress-check]") && !active.current.app && !active.current.blocked)location.replace("/float-link.html");}}>{content}</button>}
+          onClick={()=>{
+            if(document.querySelector("[data-progress-check]") || active.current.app || active.current.blocked)return;
+            if(!window.dispatchEvent(new Event("float-before-handoff",{cancelable:true}))){
+              setBadge({text:"请等存档或回复完成后再点这里",color:"#995400"});return;
+            }
+            location.replace("/float-link.html");
+          }}>{content}</button>}
   </div>;
 }

@@ -239,15 +239,16 @@ export async function allowHandoff(pair,link,at,arm){
   await link.commit({...head,snap:held},state.rev);
   return true;
 }
-export async function checkpoint(pair,link,pending,active=()=>true,hold=false){
+export async function checkpoint(pair,link,pending,active=()=>true,hold=false,{refresh=false,report=()=>{}}={}){
   const state=await inspect(pair,link);
   if(state.mode!=="send")return {away:true};
   const head=state.head,old=head?.snap ?? head?.held;
   if(!pair.seq || head?.stage!=="ready" || head.to!==pair.device || !head.from)
     throw Error("请先完成首次手动接续。");
+  if(refresh && (!hold || head.snap || head.seq!==pair.seq))throw Error("changed");
   const guard=()=>{if(!active())throw Error("paused");};
   const at=Date.now();
-  const batch=await scan(pair.index,guard,pending);
+  const batch=await scan(pair.index,message=>{guard();report(message);},pending);
   guard();
   batch.changes.sort((a,b)=>a[0]===b[0]?(a[1]===b[1]?0:a[1]<b[1]?-1:1):a[0]<b[0]?-1:1);
   // Each entry already has a digest of the exact serialized record. Include
@@ -257,6 +258,20 @@ export async function checkpoint(pair,link,pending,active=()=>true,hold=false){
   guard();
   const omitted=batch.missing+batch.skipped;
   const same=old?.digest===digest;
+  if(refresh){
+    // Never hand off a partial conversation. Media/plugin omissions retain
+    // their existing, separately displayed transfer limits.
+    if(Object.entries(batch.reasons).some(([key,n])=>n>0 && /^skip\.(chat|chats|story|stories|storyGroups)\./.test(key)))
+      throw Error("messages-skipped");
+    // Only the live scan can prove equality. The desktop hint is advisory.
+    // Preserve both the receipt and encrypted parts for an unchanged save.
+    if(same && old.id===pair.saved?.id && old.seq===pair.seq+1 && old.previous===head.id &&
+       old.from===pair.device && old.to===head.from && old.omitted===omitted &&
+       JSON.stringify(old.reasons)===JSON.stringify(batch.reasons)){
+      return {at:old.at,omitted,reasons:batch.reasons,count:old.count,reused:true};
+    }
+  }
+  if(!same)report("正在加密最新进度…");
   const data=same?null:await pack(batch.changes,guard);
   const step=1000000;
   const snap={id:same?old.id:random(16),previous:head.id,from:pair.device,to:head.from,stage:"offer",
@@ -266,6 +281,7 @@ export async function checkpoint(pair,link,pending,active=()=>true,hold=false){
   try{
     if(data)for(;sent<snap.parts;sent++){
       guard();
+      report("正在补存进度 · "+(sent+1)+" / "+snap.parts);
       await link.write(snap.id+"-"+sent,data.subarray(sent*step,(sent+1)*step));
     }
     guard();

@@ -701,7 +701,13 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                             type="button"
                             className="menu-item w-full text-left"
                             style={{ gap: 12, minHeight: 62, borderRadius: 18, background: "var(--c-card, rgba(255,255,255,.78))" }}
-                            onClick={() => window.location.replace("/float-link.html")}
+                            onClick={() => {
+                                if (!window.dispatchEvent(new Event("float-before-handoff", { cancelable: true }))) {
+                                    onNotice("请等存档或回复完成后再打开保存与换机。");
+                                    return;
+                                }
+                                window.location.replace("/float-link.html");
+                            }}
                         >
                             <span className="card-icon card-icon-glass" aria-hidden="true"><HardDrive size={22} /></span>
                             <span className="menu-label-group min-w-0 flex-1">

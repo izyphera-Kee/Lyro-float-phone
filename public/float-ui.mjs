@@ -1,4 +1,4 @@
-import {createPair,channel,allowHandoff,prepare,handoff,accept,parked,inspect,recall,clearSaved,pauseHandoff} from "./float-engine.mjs?v=65";
+import {createPair,channel,allowHandoff,prepare,handoff,accept,parked,inspect,recall,clearSaved,pauseHandoff} from "./float-engine.mjs?v=66";
 import {readState,save} from "./float-db.mjs?v=43";
 
 const el=id=>document.getElementById(id);
@@ -52,6 +52,7 @@ function skippedInfo(total,reasons){
 
 // Only a published offer needs a resume-time check in manual mode.
 const guard="float.link.guard.v3", manual="float.link.manual.v6";
+const changed="float.link.changed.v1";
 const manualSaved=()=>localStorage.getItem(manual)==="1";
 const capable=()=>!!(navigator.locks?.request && window.Worker);
 function unguard(){
@@ -97,11 +98,10 @@ function mode(){
     direct?"只在你手动存档时上传。":"仅手动存档。另一台可以接续，打开时仍要核对。";
   el("saveNow").hidden=!ready || !el("consent").hidden;
   el("saveNow").textContent=on?"手动存档并返回 Float":"手动存档并本机直开";
-  el("allow").hidden=!direct || !el("consent").hidden || !manualSaved() ||
-    !(Number(localStorage.getItem("float.link.at.v3"))>0) || !!localStorage.getItem("float.link.error.v3");
+  el("allowHelp").hidden=el("allow").hidden=!direct || !el("consent").hidden;
   el("pause").hidden=on || !guarded || !ready || !el("consent").hidden;
   el("saveHelp").textContent=on?"存档时可以聊天。换机前等桌面显示保存成功再退出。":
-    direct?"点存档后自动返回，可以继续聊天。存好前别关闭或刷新 Float。换机时，等桌面显示已存档，再回来点「允许另一台接续」。":
+    direct?"平时存档后可继续聊天，存好前请保留 Float。换机时直接点「允许另一台接续」即可。":
     "手动存档会先暂停换机。只想恢复直开，也可以单独点「暂停换机」。";
   if(ready && !capable()){
     el("more").open=true;
@@ -128,11 +128,14 @@ function mode(){
   const total=Number(localStorage.getItem("float.link.omit.v3"));
   details(at?total:0,reasons);
   receipt.hidden=false;
-  receipt.dataset.kind=failed?"warn":at?"ok":"pending";
+  const dirty=!on && localStorage.getItem(changed);
+  receipt.dataset.kind=failed || dirty?"warn":at?"ok":"pending";
   receipt.textContent=(at?"上次保存成功 · "+stamp(at):"还没有本机的保存时间")+
+    (dirty?(dirty==="during"?"\n存档期间有新进度，换机时会再核对。":"\n有新进度未存档。"):"")+
     (msg?"\n"+msg:failed?"\n本次保存未确认，请重试。":"");
 }
 function clearReceipt(){
+  localStorage.removeItem(changed);
   for(const key of ["at.v3","omit.v3","note.v4","error.v3","counts.v4"])localStorage.removeItem("float.link."+key);
 }
 const stamp=t=>new Date(t).toLocaleString("zh-CN",{hour12:false});
@@ -245,7 +248,7 @@ async function pause(){
   // No earlier offer can now be accepted. Only an explicit offer or auto mode re-arms checks.
   localStorage.removeItem(guard);
   if(!localStorage.getItem("float.link.error.v3"))localStorage.removeItem("float.link.note.v4");
-  progress("已恢复本机直开。换机前请存档，再允许另一台接续。");
+  progress("已恢复本机直开。换机时点「允许另一台接续」，会自动核对并补存。");
 }
 act("pause",pause);
 el("auto").onclick=async()=>{
@@ -259,6 +262,7 @@ el("auto").onclick=async()=>{
 };
 el("enable").onclick=()=>{
   if(!pair?.seq || el("consent").hidden || waiting())return;
+  localStorage.removeItem(changed);
   localStorage.setItem(pref,"1");
   unguard();
   el("consent").hidden=true;progress("已开启自动保存。回到 Float 后，首次保存成功即可换机。");mode();
@@ -317,7 +321,7 @@ async function check(action="peek"){
     localStorage.setItem(parked,"1");
     el("recall").hidden=!(s.head.stage==="offer" && pair.undo?.id===s.head.id);
     progress(s.head.stage==="offer"?"已发出。请在另一台打开接续页，点「在这台继续」。":
-      s.head.stage==="receiving"?"另一台正在接收，请在那台完成接收。":"请在使用中的手机存档，点「允许另一台接续」后再回来刷新。");
+      s.head.stage==="receiving"?"另一台正在接收，请在那台完成接收。":"请在使用中的手机点「允许另一台接续」，完成后再回来刷新。");
     return;
   }
   if(s.mode==="send"){
@@ -362,18 +366,72 @@ act("saveNow",async()=>{
   sessionStorage.setItem("float.link.once.v1",JSON.stringify({auto,at:Date.now(),seq:pair.seq,device:pair.device}));
   home();
 });
+// The live lock excludes other Float tabs while the worker compares every
+// transferable record. Nothing is offered until the held receipt is verified.
+async function refreshForHandoff(){
+  const worker=new Worker("/float-idle.mjs?v=66",{type:"module"});
+  let timer;
+  try{
+    const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
+    return await new Promise((resolve,reject)=>{
+      worker.onmessage=e=>{
+        if(e.data.progress){progress(e.data.progress);return;}
+        resolve(e.data);
+      };
+      worker.onerror=()=>reject(Error("核对中断，请再试一次。"));
+      timer=window.setTimeout(()=>reject(Error("核对超时，请检查网络后重试。")),300000);
+      worker.postMessage({manual:true,direct:true,refresh:true,pending,seq:pair.seq,device:pair.device});
+    });
+  }finally{clearTimeout(timer);worker.terminate();}
+}
 act("allow",async()=>{
-  if(!pair?.seq || waiting() || enabled() || !manualSaved() || localStorage.getItem(guard) ||
-     localStorage.getItem("float.link.error.v3"))return;
-  const at=Number(localStorage.getItem("float.link.at.v3"));
-  if(!Number.isFinite(at) || at<=0 || !await ask("允许另一台接续 "+stamp(at)+" 的存档？之后的新消息不会带过去。本机打开或切回时将联网核对。","允许另一台接续"))return;
-  const current=await readState();
-  if(!current || current.device!==pair.device || current.seq!==pair.seq)throw Error("本机状态有变化，请刷新进度。");
-  progress("正在允许另一台接续…");
-  if(!await allowHandoff(current,link,at,()=>localStorage.setItem(guard,"1"))){
-    localStorage.setItem(parked,"1");progress("另一台已接手，请刷新进度。");return;
-  }
-  progress("已允许接续。请退出本机 Float，再到另一台点「在这台继续」。");
+  const direct=()=>pair?.seq && !waiting() && !enabled() && !localStorage.getItem(guard);
+  if(!capable() || !direct())return;
+  if(!manualSaved() && !await ask("将聊天、剧情、记忆、部分插件和新媒体加密保存到本站 Netlify，确认成功后允许另一台接续。本机将恢复联网核对。","存档并允许接续"))return;
+  localStorage.setItem(manual,"1");
+  progress("正在核对本机进度，有变化会自动补存。完成前请留在这里。");
+  // Returning while still checking can only leave a private checkpoint.
+  el("back").disabled=false;
+  el("back").textContent="取消换机，返回 Float";
+  let cancelled=false;
+  el("back").onclick=()=>{cancelled=true;home();};
+  try{
+    await navigator.locks.request("ai-phone-cloud-backup-v1",{ifAvailable:true},async lock=>{
+      if(!lock)throw Error("其他备份正在运行，请稍后再试。");
+      if(cancelled || !direct())return;
+      const result=await refreshForHandoff();
+      if(cancelled || !direct())return;
+      if(result.away){
+        localStorage.setItem(parked,"1");progress("另一台已接手，请刷新进度。");return;
+      }
+      if(!Number.isFinite(result.at) || result.at<=0 || result.failed || result.retry)
+        throw Error(result.reason || "存档未确认，请稍后再试。");
+      const current=await readState();
+      if(cancelled || !direct())return;
+      if(!current || current.device!==pair.device || current.seq!==pair.seq)throw Error("本机状态有变化，请刷新进度。");
+      pair=current;
+      localStorage.setItem("float.link.omit.v3",String(result.omitted||0));
+      localStorage.setItem("float.link.counts.v4",JSON.stringify(result.reasons||{}));
+      localStorage.setItem("float.link.at.v3",String(result.at));
+      for(const key of [changed,"float.link.note.v4","float.link.error.v3"])localStorage.removeItem(key);
+      progress("进度已核对，正在允许另一台接续…");
+      if(!await allowHandoff(pair,link,result.at,()=>{
+        if(cancelled || !direct() || document.hidden)throw Error("换机已中断，请回到本页重试。");
+        el("back").disabled=true;
+        localStorage.setItem(guard,"1");
+      })){
+        localStorage.setItem(parked,"1");progress("另一台已接手，请刷新进度。");return;
+      }
+      progress((result.reused?"进度没有变化，已沿用上次存档。":"最新进度已存档。")+"已允许接续，请退出本机 Float，再到另一台点「在这台继续」。");
+    });
+  }catch(e){
+    // A lost publish response must keep the ownership guard armed.
+    if(!direct())throw e;
+    if(cancelled)return;
+    localStorage.setItem("float.link.error.v3","1");
+    localStorage.setItem("float.link.note.v4","未允许接续，仍可本机直开。"+(e.name==="Error"?e.message:"请检查网络后重试。"));
+    progress("请重新点「允许另一台接续」。");
+  }finally{el("back").onclick=home;}
 });
 
 act("check",async()=>{
