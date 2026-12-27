@@ -229,7 +229,7 @@ export function mountBookCloud(transfer:(rows:WorldBookConfig[],chosen:Set<strin
     if(window.confirm("停用这个配对码并清空云端副本？各设备本机的世界书都会保留。"))void forget(true)
    }));more.style.marginTop="12px";pane.append(more)
   }
-  pane.append(btn("返回 Float",()=>pane.close()));status.textContent=info
+  pane.append(btn("私人线路同步 · 单独授权",()=>{pane.close();location.hash="isline-api"}),btn("返回 Float",()=>pane.close()));status.textContent=info
  }
  function show(){
   if(!owned()||!ready||writing){waiting=true;return}
