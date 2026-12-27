@@ -225,7 +225,21 @@ export async function clearSaved(pair,link){
   await clean(link,snap ?? held);
   return true;
 }
-export async function checkpoint(pair,link,pending,active=()=>true){
+// Share only the exact checkpoint the owner confirmed. Arm the local
+// ownership check before publishing, even if the commit response is lost.
+export async function allowHandoff(pair,link,at,arm){
+  const state=await inspect(pair,link);
+  if(state.mode!=="send")return false;
+  const {held,...head}=state.head;
+  if(!pair.seq || head.snap || head.stage!=="ready" || head.to!==pair.device ||
+     !held?.id || held.id!==pair.saved?.id || held.at!==at || held.previous!==head.id ||
+     held.seq!==pair.seq+1 || held.from!==pair.device || held.to!==head.from)
+    throw Error("存档已变化，请在本机重新手动存档。");
+  arm();
+  await link.commit({...head,snap:held},state.rev);
+  return true;
+}
+export async function checkpoint(pair,link,pending,active=()=>true,hold=false){
   const state=await inspect(pair,link);
   if(state.mode!=="send")return {away:true};
   const head=state.head,old=head?.snap ?? head?.held;
@@ -263,8 +277,11 @@ export async function checkpoint(pair,link,pending,active=()=>true){
   }catch(err){
     await clean(link,{id:snap.id,parts:sent});throw err;
   }
-  const next={...head,snap};
+  // A private save must never be visible even for one revision.
+  const next={...head};
   delete next.held;
+  delete next.snap;
+  next[hold?"held":"snap"]=snap;
   try{await link.commit(next,state.rev);}
   catch(err){
     // Only a definite conditional-write rejection proves this data isn't referenced.

@@ -224,7 +224,7 @@ export default function HomePage() {
         allow();
       }
       try{
-        const current=warm ?? new Worker("/float-idle.mjs?v=64",{type:"module"});
+        const current=warm ?? new Worker("/float-idle.mjs?v=65",{type:"module"});
         warm=undefined;
         worker=current;
         const settle=(result:Parameters<typeof finish>[0])=>{

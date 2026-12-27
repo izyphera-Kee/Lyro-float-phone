@@ -1,5 +1,5 @@
 import {readState} from "./float-db.mjs?v=43";
-import {channel,checkpoint} from "./float-engine.mjs?v=64";
+import {channel,checkpoint} from "./float-engine.mjs?v=65";
 
 // All IndexedDB reads, hashing, compression and encryption run off the input thread.
 let cancelled=false;
@@ -9,6 +9,7 @@ self.onmessage=async({data})=>{
     const run=async()=>{
       const pair=await readState();
       if(!pair?.seq)throw Error("pair");
+      if(data.manual && (data.seq!==pair.seq || data.device!==pair.device))throw Error("changed");
       const link=await channel(pair.secret);
       if(data.check){
         const {head}=await link.head();
@@ -16,7 +17,16 @@ self.onmessage=async({data})=>{
         return {away:head.stage!=="ready" || head.to!==pair.device || head.seq!==pair.seq};
       }
       const keys=new Set(data.pending);
-      return checkpoint(pair,link,k=>keys.has(k),()=>!cancelled);
+      const hold=data.manual===true && data.direct===true;
+      const result=await checkpoint(pair,link,k=>keys.has(k),()=>!cancelled,hold);
+      if(data.manual && !result.away){
+        const {head}=await link.head();
+        const saved=hold?head?.held:head?.snap;
+        if(head?.stage!=="ready" || head.to!==pair.device || head.seq!==pair.seq ||
+           (hold && head.snap) || !saved?.id || saved.id!==pair.saved?.id || saved.at!==result.at)
+          throw Error("receipt");
+      }
+      return result;
     };
     // Checking ownership is read-only and can run alongside an unfinished save.
     const result=data.check ? await run() : await navigator.locks.request(
@@ -30,7 +40,7 @@ self.onmessage=async({data})=>{
       e?.message?.includes("未写入")?"本机还有记录没有写完。":
       e?.message?.includes("超过手机")?"变化太多，请保留原机并使用常规备份。":
       e?.message?.includes("无法读取")||e?.message?.includes("未能读取")?"本机有模块尚未初始化。":
-      "自动保存未确认，请点「立即手动存档」核对。";
+      data.manual?"手动存档未确认，请重试。":"自动保存未确认，请手动存档核对。";
     self.postMessage(cancelled?{retry:true}:{failed:true,reason});
   }
 };
