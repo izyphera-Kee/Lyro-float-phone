@@ -1154,6 +1154,14 @@ export function assemblePromptPayload(input: AssemblerInput): LLMMessage[] {
     const personalScene = appId === "chat" || (appId === "story" && input.characterRelations !== null)
         || (appId === "diary" && activeTags.includes("entries"));
     const ownMoment = appId === "moments" && !activeTags.some(t => t === "npc" || t === "npc_reply");
+    if (historyInjectionEnabled && useChronologicalShortTerm && (personalScene || ownMoment)) {
+        finalPayload.push({
+            role: "system",
+            _debugMeta: { marker: "scene_continuity" },
+            content: "把最近的私聊、亲历剧情、本人动态和应用记录按发生顺序接起来。优先延续最新的具体动作、地点、同行者和还没兑现的承诺。旧帖的新赞或评论不代表原事重演。计划和猜测不等于已经发生，改约、取消和完成以最新明确进展为准。不要无故跳到另一地点或另编冲突的行程。"
+                + (ownMoment ? "公开内容只写此刻能兼顾的小事。忙着兑现承诺时不要临时编造外出或赴约。不得引用、透露或影射私聊和私人剧情，评论者只能知道可见内容。" : "按本人知情范围自然接话，不逐条复述。"),
+        });
+    }
     if (personalScene || ownMoment) {
         const life = readPaths();
         if (life.familiar) {
