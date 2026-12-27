@@ -233,6 +233,40 @@ async function main(){
   boundApi="a";output="你说：「我来。」";requests=[];
   await assert.rejects(run({...opts,onDiscardDraft:()=>{boundApi="d";}}),/线路已切换/);
   assert.equal(requests.length,1);boundApi="a";output="我在展厅门口等你。";
+  // Provider format variations must keep the same eligibility and references.
+  const shot="窗外下着小雨。我把蓝色纸伞放在展厅入口。";
+  const fenced=(type,content)=>"```"+type+"\n"+content+"\n```";
+  for (const variant of [
+    block({...plan,description:"  ",image_prompt:"展厅入口"}),
+    block({...plan,description:null,sceneDescription:"展厅入口"}),
+    block({...plan,description:"画面描述",prompt:"展厅入口"}),
+    block({...plan,description:null,画面描述:"展厅入口"}),
+    fenced("xml",block(plan)),fenced("json",JSON.stringify(plan,null,2)),JSON.stringify(plan),
+  ]) {
+    output=shot+"\n"+variant;
+    const before=requests.length;
+    const res=await run();
+    assert.equal(res.rawText,shot);
+    assert.equal(res.illustration.details.description,"展厅入口");
+    assert.deepEqual(res.illustration.details.depictedCharacterIds,["one"]);
+    assert.equal(requests.length,before+1);
+  }
+  assert.equal(parse(block({...plan,description:"画面描述"})).missingPlan,true);
+  assert.equal(parse(shot+"\n"+fenced("json",'{"draw":false}')),undefined);
+  assert.equal(parse(shot+"\n"+JSON.stringify({...plan,rating:"uncertain"})),undefined);
+  assert.ok(!parse(shot+"\n"+JSON.stringify({...plan,depicted_character_ids:["two"]})).details);
+  assert.ok(!parse("<thinking type='note'>"+block(plan)+"</thinking>"+shot).details);
+  assert.ok(!parse("<summary>"+block(plan)+"</summary>"+shot).details);
+  assert.equal(art.stripStoryIllustrationBlock('小说中的例子\n{"draw":true,"x":2}'),'小说中的例子\n{"draw":true,"x":2}');
+  const draftInput="<thinking type='note'>隐去的段落</thinking>【场景：展厅】"+shot+
+    "「你来啦？」*隐去的心声*<recap>隐去的摘要</recap><story-status>隐去的状态</story-status>"+
+    "<!--RHR-FOLD:story_theater-->隐去的花絮<!--/RHR-FOLD-->";
+  const draft=art.storyIllustrationDraft(draftInput,actors[0].name,false,"recap");
+  assert.match(draft,/林岸/);assert.match(draft,/蓝色纸伞/);assert.doesNotMatch(draft,/隐去|你来啦/);
+  assert.ok(art.storyIllustrationDraft("「还去吗？」","林岸",false).trim());
+  assert.equal(art.storyIllustrationDraft("<think>hidden only</think>","林岸",false),"");
+  assert.doesNotMatch(art.storyIllustrationDraft(shot,"林岸",true),/林岸/);
+  assert.equal(plans,0);assert.equal(images,0);
   assert.equal(parse(block({...plan,draw:false})),undefined);
   assert.equal(parse(block({...plan,rating:"uncertain"})),undefined);
   assert.equal(parse(block({...plan,rating:"nsfw"})),undefined);
@@ -258,16 +292,19 @@ async function main(){
   let hook;
   function Test(){hook=useStoryIllustrations(()=>{});return null;}
   const root=createRoot(document.getElementById("root"));await act(async()=>root.render(React.createElement(Test)));
-  const missing={id:"turn",sessionId:"s",rawContent:"<think>hidden</think>我在展厅门口等你。<summary>hidden</summary>",illustration:reply.illustration};
+  const missing={id:"turn",sessionId:"s",rawContent:"<think>hidden</think>我在展厅门口等你。<summary>hidden</summary><brief>hidden</brief><story-theater>hidden</story-theater>",illustration:reply.illustration};
   current=missing;
   planReply=()=>JSON.stringify(plan);
-  const schedule=()=>hook.schedule(current,undefined,"b");
+  const schedule=()=>hook.schedule(current,undefined,"b","brief");
   globalSettings.illustration.recoverMissing=false;await act(async()=>{schedule();await tick();});assert.equal(plans,0);
   globalSettings.illustration.recoverMissing=true;
   await act(async()=>{schedule();schedule();await tick();});
   assert.equal(plans,1);assert.equal(images,1);assert.deepEqual(saved.map(p=>p.state),["failed","ready"]);
   current=missing;
   planReply=()=>{current={...current,activeReplyVersionId:"other"};return block(plan);};
+  await act(async()=>{schedule();await tick();});assert.equal(images,1);assert.equal(saved.length,2);
+  current=missing;
+  planReply=()=>{current={...current,rawContent:"我已经到了码头。"};return block(plan);};
   await act(async()=>{schedule();await tick();});assert.equal(images,1);assert.equal(saved.length,2);
   current=missing;planReply=()=>block({draw:false});
   await act(async()=>{schedule();await tick();});assert.equal(images,1);assert.equal(current.illustration,undefined);

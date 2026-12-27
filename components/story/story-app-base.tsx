@@ -1914,7 +1914,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
         setMessages(loadStoryMessages(sessionId)); // 按会话从存储重读，杜绝跨会话串消息
       }
       setStorageVersion((value) => value + 1);
-      storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId);
+      storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId, boundPreset?.story_summary_tag);
 
       const memoryCharacterIds = currentSession?.participantIds?.length ? currentSession.participantIds : [characterId];
       const storyCharacters = memoryCharacterIds
@@ -2018,7 +2018,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       }, true);
       if (activeSessionIdRef.current === sessionId) setMessages(loadStoryMessages(sessionId));
       setStorageVersion((value) => value + 1);
-      storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId);
+      storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId, boundPreset?.story_summary_tag);
 
       if (!session.independentStory) {
         for (const id of session.participantIds?.length ? session.participantIds : [characterId]) {
@@ -2496,7 +2496,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       }
       if (activeSessionIdRef.current === sessionId) setMessages(loadStoryMessages(sessionId));
       setStorageVersion(v => v + 1);
-      if (assistantMessage) storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId);
+      if (assistantMessage) storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId, boundPreset?.story_summary_tag);
     } catch (error) {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
       if (error instanceof StoryTurnError) {
@@ -2837,7 +2837,11 @@ export function StoryApp({ onClose }: StoryAppProps) {
                               statusRenderHtml={activeStatusRenderHtml}
                               theaterRenderHtml={activeTheaterRenderHtml}
                               illustrationPosition={showIllustration ? storyGlobalSettings.illustration?.placement ?? "tail" : undefined}
-                              illustration={showIllustration ? <StoryIllustrationView isGroup={currentSession.ownerType === "group"} participantIds={currentSession.participantIds} sourceId={message.id} identityId={currentSession.facingIdentity !== undefined ? currentSession.facingIdentity?.id ?? null : resolveUserIdentity(currentSession.characterId,"story")?.id ?? null} leadId={currentSession.characterId} illustration={message.illustration}
+                              illustration={showIllustration ? <StoryIllustrationView
+                                key={message.activeReplyVersionId ?? message.id}
+                                sceneText={message.renderedContent || message.rawContent}
+                                excludedTags={[currentSession.foldTags, currentSession.contextExcludedTags, boundPreset?.story_summary_tag].filter(Boolean).join(",")}
+                                isGroup={currentSession.ownerType === "group"} participantIds={currentSession.participantIds} sourceId={message.id} identityId={currentSession.facingIdentity !== undefined ? currentSession.facingIdentity?.id ?? null : resolveUserIdentity(currentSession.characterId,"story")?.id ?? null} leadId={currentSession.characterId} illustration={message.illustration}
                                 pending={illustrationPending} onRegenerate={details => storyIllustrations.regenerate(message, details)} selecting={storyMultiSelect} /> : undefined}
                               summaryTag={boundPreset?.story_summary_tag}
                               serifIframeFallback
