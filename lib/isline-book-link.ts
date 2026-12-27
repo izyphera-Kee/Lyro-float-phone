@@ -1,4 +1,7 @@
 "use client";
+import { mountRoutes108 } from "./isline-routes.mjs";
+import { shelf96 } from "./isline-shelf";
+import { kvGet,kvUpdatePersistedEntries,isKvHydrated } from "./kv-db";
 import {selectedReaders101} from "./isline-readers";
 import { mountBookCloud } from "./isline-cloud";
 import { useAccount } from "./account-context";
@@ -27,6 +30,7 @@ export function transferableBooks(rows:WorldBookConfig[], ids:Set<string>){
 }
 export function IslineBookLink(){
   const owner=useAccount().account.id;
+  useEffect(()=>mountRoutes108(owner,shelf96,kvGet,kvUpdatePersistedEntries,isKvHydrated),[owner]);
   useEffect(()=>mountBookCloud(transferableBooks,owner),[owner]);
   useEffect(()=>{
     const key=location.hash.match(/^#isline-books-([0-9a-f]{32})$/)?.[1];

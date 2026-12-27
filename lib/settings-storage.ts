@@ -1,3 +1,4 @@
+import { reveal108,store108 } from "./isline-routes.mjs";
 import type {
     GenerationParameterKey,
     PresetConfig,
@@ -689,7 +690,7 @@ export function loadApiConfigs(): ApiConfig[] {
         const raw = kvGet(API_CONFIGS_KEY);
         if (!raw) return [];
         const parsed = JSON.parse(raw) as LegacyApiConfig[];
-        return Array.isArray(parsed) ? parsed.map(normalizeApiConfig) : [];
+        return Array.isArray(parsed) ? reveal108("text",parsed.map(normalizeApiConfig)) : [];
     } catch {
         return [];
     }
@@ -697,7 +698,7 @@ export function loadApiConfigs(): ApiConfig[] {
 
 export function saveApiConfigs(configs: ApiConfig[]): void {
     if (typeof window === "undefined") return;
-    kvSet(API_CONFIGS_KEY, JSON.stringify(configs.map(normalizeApiConfig)));
+    store108("text",configs.map(normalizeApiConfig),value=>kvSet(API_CONFIGS_KEY,value));
 }
 
 // --- Voice Configs ──────────────────────────────────────────
@@ -707,7 +708,7 @@ export function loadVoiceConfigs(): VoiceApiConfig[] {
     try {
         const raw = kvGet(VOICE_CONFIGS_KEY);
         if (!raw) return [];
-        return JSON.parse(raw) as VoiceApiConfig[];
+        return reveal108("sound",JSON.parse(raw) as VoiceApiConfig[]);
     } catch {
         return [];
     }
@@ -715,7 +716,7 @@ export function loadVoiceConfigs(): VoiceApiConfig[] {
 
 export function saveVoiceConfigs(configs: VoiceApiConfig[]): void {
     if (typeof window === "undefined") return;
-    kvSet(VOICE_CONFIGS_KEY, JSON.stringify(configs));
+    store108("sound",configs,value=>kvSet(VOICE_CONFIGS_KEY,value));
 }
 
 // --- Image Generation Settings ──────────────────────────────────────────
@@ -937,7 +938,7 @@ export function loadImageGenerationSettings(): ImageGenerationSettings {
     try {
         const raw = kvGet(IMAGE_GENERATION_SETTINGS_KEY);
         if (!raw) return { ...DEFAULT_IMAGE_GENERATION_SETTINGS };
-        return normalizeImageGenerationSettings(JSON.parse(raw) as Partial<ImageGenerationSettings>);
+        return reveal108("image",normalizeImageGenerationSettings(JSON.parse(raw) as Partial<ImageGenerationSettings>));
     } catch {
         return { ...DEFAULT_IMAGE_GENERATION_SETTINGS };
     }
@@ -945,7 +946,7 @@ export function loadImageGenerationSettings(): ImageGenerationSettings {
 
 export function saveImageGenerationSettings(settings: ImageGenerationSettings): void {
     if (typeof window === "undefined") return;
-    kvSet(IMAGE_GENERATION_SETTINGS_KEY, JSON.stringify(normalizeImageGenerationSettings(settings)));
+    store108("image",normalizeImageGenerationSettings(settings),value=>kvSet(IMAGE_GENERATION_SETTINGS_KEY,value));
     window.dispatchEvent(new CustomEvent("settings-image-generation-updated"));
 }
 
