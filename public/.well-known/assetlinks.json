@@ -10,5 +10,17 @@
         "7C:5C:10:47:FB:F2:80:59:7D:04:41:F2:94:40:9B:53:CB:64:E2:5C:C3:A4:6D:69:8C:B4:E8:89:70:DD:A5:27"
       ]
     }
+  },
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.lyro.floatheart",
+      "sha256_cert_fingerprints": [
+        "8B:09:8A:E5:B7:A1:5E:A5:D7:13:E9:9C:53:EE:62:C8:71:00:1C:04:9D:02:29:6C:62:8B:9B:88:DC:2B:ED:75"
+      ]
+    }
   }
 ]
