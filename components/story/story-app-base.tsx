@@ -1872,6 +1872,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
         onProgress: status => {
           if (isCurrentGeneration()) setProgressBySession(prev => ({ ...prev, [sessionId]: status }));
         },
+        onDiscardDraft: () => { if (isCurrentGeneration()) clearStoryStream(sessionId); },
         onDelta: storyGlobalSettings.streamingEnabled ? (delta) => { if (isCurrentGeneration()) appendStoryStreamDelta(sessionId, delta); } : undefined,
         signal: generationRun.controller.signal,
       });
@@ -1977,6 +1978,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       onProgress: status => {
         if (isCurrentGeneration()) setProgressBySession(prev => ({ ...prev, [sessionId]: status }));
       },
+      onDiscardDraft: () => { if (isCurrentGeneration()) clearStoryStream(sessionId); },
       onDelta: storyGlobalSettings.streamingEnabled ? (delta) => { if (isCurrentGeneration()) appendStoryStreamDelta(sessionId, delta); } : undefined,
       signal: generationRun.controller.signal,
     }).then((result) => {
@@ -2453,6 +2455,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
         onProgress: status => {
           if (isCurrentGeneration()) setProgressBySession(prev => ({ ...prev, [sessionId]: status }));
         },
+        onDiscardDraft: () => { if (isCurrentGeneration()) clearStoryStream(sessionId); },
         onDelta: storyGlobalSettings.streamingEnabled ? (delta) => { if (isCurrentGeneration()) appendStoryStreamDelta(sessionId, delta); } : undefined,
         signal: generationRun.controller.signal,
       });
