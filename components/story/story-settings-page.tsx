@@ -750,9 +750,10 @@ export function StorySettingsPage(props: StorySettingsPageProps) {
             </select>
           </label>
           {!group && <>
-            <ToggleRow title="检查主角姓名" detail="发现明显换名时，暂停保存本轮回复。多主角或化名剧情可关闭。"
+            <ToggleRow title="提醒模型沿用主角姓名" detail="在写作要求中提示主角姓名。化名剧情可关闭。"
               checked={normalized.guardIdentity !== false} onChange={guardIdentity => patchSettings({ guardIdentity })} />
           </>}
+          <p className="story-settings-note">仅在检测到替你写对白时自动重写一次，可能额外计费。人称、动作和反应只作写作提示。</p>
           <details>
             <summary>备用文字线路 · {backups.length ? "已选 " + backups.length + " 条" : "关闭"}</summary>
             <p className="story-settings-note">仅对本分线生效。收到限流或服务不可用（429、503）且尚无输出时，按顺序向所选服务发送本轮上下文，可能产生费用。超时和断流请手动重试。</p>

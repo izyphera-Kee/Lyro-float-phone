@@ -12,6 +12,7 @@ const adapter = load("lib/llm-provider-adapter.ts");
 const compat = load("lib/story-compat.ts");
 const globalSettings = { illustration: {enabled:true,interval:2,recoverMissing:true,skipNsfw:true} };
 const session = { id:"s",characterId:"one",ownerType:"single" };
+let boundApi = "a";
 let liveChat = "约好九点看展";
 let current, saved = [], plans = 0, images = 0, requests = [], timeline = [], reject, planReply;
 const version = m => ({...m,id:m.activeReplyVersionId ?? m.id});
@@ -26,7 +27,7 @@ mock("lib/story-storage.ts", {
 });
 mock("lib/character-storage.ts",{loadCharacters:()=>actors});
 mock("lib/settings-storage.ts",{
-  loadApiConfigs:()=>configs,loadBindingConfig:()=>({characterBindings:[]}),resolveBinding:()=>({apiConfigId:"a"}),
+  loadApiConfigs:()=>configs,loadBindingConfig:()=>({characterBindings:[]}),resolveBinding:()=>({apiConfigId:boundApi}),
   loadPresets:()=>[],loadRegexes:()=>[],loadWorldBooks:()=>[],resolveUserIdentity:()=>({name:"小木"}),
 });
 mock("lib/memory-storage.ts",{loadMemoryConfig:()=>({})});
@@ -98,33 +99,37 @@ async function main(){
   assert.match(wireText,/第一人称“我”/);assert.match(wireText,/第二人称“你”/);
   assert.doesNotMatch(wireText,/使用用户名|沿用本线已有/);
   assert.ok(wireText.indexOf("保留原来的地点")<wireText.indexOf("【单人剧情】"));
-  for (const body of ["林岸端着杯子进来。", "他把杯子放在你面前。", "我低头看她。", "小木点了点头。",
-    "你小声回答：「好。」", "你笑了笑。", "「我愿意。」你轻声说。", "你：好", "你心里一暖。", "你的手指颤了颤。",
-    "你摇摇头。", "我看见你点了点头。", "你没有回答。", "你接过杯子。"]) {
+  assert.match(wireText,/玩家对白专属/);
+  for (const body of ["你小声回答：「好。」", "「我愿意。」你轻声说。", "你：好","小木问：“还有吗？”",
+    "【玩家】：我来。","你笑了笑，说：「是我。」","“好，”你回答。","你低声说：\n「等我。」"]) {
     output=body;
     const n=requests.length;
     await assert.rejects(run(legacy),engine.StoryTurnError,body);
     assert.equal(requests.length,n+2);
   }
   for(const body of [clean,"我在你身旁坐下。\n「小木，你说，我听着。」","「他怎么说？」我抬头看你。",
+    "林岸端着杯子进来。", "他把杯子放在你面前。", "我低头看她。", "小木点了点头。", "你笑了笑。",
+    "你心里一暖。", "你的手指颤了颤。","你摇摇头。", "我看见你点了点头。","你没有回答。","你接过杯子。",
+    "我问你：“走吗？”","我对你说：「你说，我听着。」","你说过：“好。”","你说得没错。",
     "我接过你递来的那本书。","我在窗边等你。<summary>小木点头。</summary><story_status>林岸抬手。</story_status>"]){
-    output=body;await run(legacy);
+    output=body;const n=requests.length;await run(legacy);assert.equal(requests.length,n+1,body);
   }
   output=multi;
   const joined=await run(group);
   assert.match(JSON.stringify(joined.promptMessages),/【多人剧情】/);
   assert.doesNotMatch(JSON.stringify(joined.promptMessages),/【单人剧情】/);
   await run({...group,participantIds:["one"]});
-  for(const body of [clean,multi+"\n你小声说：「好。」","他伸手把书递给她。"]){
-    output=body;await assert.rejects(run(group),engine.StoryTurnError);
+  for (const body of [clean,"他伸手把书递给她。"]) {
+    output=body;const n=requests.length;await run(group);assert.equal(requests.length,n+1);
   }
+  output=multi+"\n你小声说：「好。」";await assert.rejects(run(group),engine.StoryTurnError);
   let seen="";
   output="我推开门。\n你轻声回答：「好。」\n";
   reject=(_,cb)=>{ for(const ch of output)cb.onDelta(ch); };
   await assert.rejects(run({...legacy,onDiscardDraft:()=>{seen="";},onDelta:x=>{seen+=x;}}),engine.StoryTurnError);
   assert.equal(seen,"我推开门。\n");
   seen="";output=clean;await run({...legacy,onDelta:x=>{seen+=x;}});assert.equal(seen,clean);
-  for (const [options, bad, ok] of [[legacy,"我打开窗。\n你点点头。",clean],[group,clean,multi]]) {
+  for (const [options, bad, ok] of [[legacy,"我打开窗。\n你说：「我来。」",clean],[group,"你：我来。",multi]]) {
     requests=[]; seen=""; let resets=0;
     reject=(_,cb)=>{output=requests.length===1?bad:ok;cb.onDelta(output);};
     const fixed=await engine.generateStoryCompletion("one",[],{...options,onDelta:x=>{seen+=x;},onDiscardDraft:()=>{resets++;seen="";}});
@@ -137,7 +142,7 @@ async function main(){
   // A message arriving while the first draft is in flight must reach the
   // automatic rewrite. No draft, extra request or outdated chat is replayed.
   requests=[];
-  reject=()=>{output=requests.length===1?"你摇摇头。":clean;};
+  reject=()=>{output=requests.length===1?"你说：「废弃对白暗号。」":clean;};
   await run({...opts,settings:{...opts.settings,floatingPhoneInContext:true},
     floatingChatContext:()=>"最近的约定是"+liveChat,
     onDiscardDraft:()=>{liveChat="改到十点在北门见";}});
@@ -145,20 +150,20 @@ async function main(){
   assert.match(JSON.stringify(requests[0].messages),/九点看展/);
   assert.match(JSON.stringify(requests[1].messages),/one改到十点在北门见/);
   assert.match(JSON.stringify(requests[1].messages),/最近的约定是改到十点在北门见/);
-  assert.doesNotMatch(JSON.stringify(requests[1].messages),/九点看展|你摇摇头/);
+  assert.doesNotMatch(JSON.stringify(requests[1].messages),/九点看展|废弃对白暗号/);
   liveChat="约好九点看展";
   requests=[];reject=api=>{
     if(api.id==="a")throw new ChatEngineError("busy",429);
-    output=requests.length===2?"你摇摇头。":clean;
+    output=requests.length===2?"你说：「废弃对白暗号。」":clean;
   };
   assert.equal((await run()).rawText,clean);assert.deepEqual(requests.map(x=>x.id),["a","b","b"]);
-  requests=[];reject=()=>{if(requests.length>1)throw new ChatEngineError("busy",503);output="你摇摇头。";};
+  requests=[];reject=()=>{if(requests.length>1)throw new ChatEngineError("busy",503);output="你说：「废弃对白暗号。」";};
   await assert.rejects(run(),engine.StoryTurnError);assert.deepEqual(requests.map(x=>x.id),["a","a"]);
   // A provider that only supports plain replies should not get probed again.
   requests=[];let streams=0;
-  reject=(_,cb)=>{if(cb){streams++;throw Error("unsupported SSE");}output=requests.length===2?"你点头。":clean;};
+  reject=(_,cb)=>{if(cb){streams++;throw Error("unsupported SSE");}output=requests.length===2?"你答道：「我去。」":clean;};
   assert.equal((await run(legacy)).rawText,clean);assert.equal(streams,1);assert.equal(requests.length,3);
-  requests=[];reject=()=>{if(requests.length===2)throw Error("unsupported SSE");output="你点头。";};
+  requests=[];reject=()=>{if(requests.length===2)throw Error("unsupported SSE");output="你答道：「我去。」";};
   await assert.rejects(run(legacy),engine.StoryTurnError);assert.equal(requests.length,2);
   const stop=new AbortController(); requests=[];reject=undefined;
   await assert.rejects(run({...opts,signal:stop.signal,onDiscardDraft:()=>stop.abort()}));assert.equal(requests.length,1);
@@ -174,7 +179,9 @@ async function main(){
   const isolated=await run({...opts,storyMemory:{independent:true}});
   assert.deepEqual(timeline,[]); assert.doesNotMatch(JSON.stringify(isolated.promptMessages),/看展/);
   output="【陆青公寓·门口】\n电梯到了。\n陆青一手提着纸袋。";
-  await assert.rejects(run(),/主角姓名/);
+  const beforeName=requests.length;
+  await run();assert.equal(requests.length,beforeName+1);
+  assert.match(JSON.stringify(requests.at(-1).messages),/主角姓名沿用/);
   await run({...opts,storyOwnerType:"group",participantIds:["one","two"],storyMemory:{independent:true}});
   output="【陆青公寓·门口】\n我抬起头。\n「陆青，晚上好。」";
   await run();
@@ -192,6 +199,40 @@ async function main(){
   const next=await engine.previewStoryPromptPayload("one",[...history,{...history[0],role:"assistant",rawContent:follow.rawText,storySummary:follow.storySummary}],opts);
   assert.ok(next.messages.some(m=>m.content.includes("最近剧情状态") && m.content.includes(follow.storySummary)));
   assert.ok(!next.messages.some(m=>m.content.includes("花絮")));
+  // Native transports must not put the recap or floating phone into the
+  // player's last turn, including when the saved scene ends on an assistant.
+  const savedTurns=[...history,{...history[0],role:"assistant",rawContent:"我关上西窗。",storySummary:"西窗已关"}];
+  const original=JSON.stringify(savedTurns);
+  const withPhone={...opts,settings:{...opts.settings,floatingPhoneInContext:true},floatingChatContext:"改到东门见"};
+  const wireFor=(api,ms)=>{
+    const wire=adapter.buildProviderRequest(api,null,adapter.toLlmRequestMessages(ms));
+    return typeof wire.body==="string"?JSON.parse(wire.body):wire.body;
+  };
+  output=clean;
+  for(const api of [configs[3],configs[0],configs[3],configs[1]]){
+    boundApi=api.id;
+    const before=requests.length;
+    await engine.generateStoryCompletion("one",savedTurns,withPhone);
+    assert.equal(requests.length,before+1);assert.equal(requests.at(-1).id,api.id);
+    const msgs=requests.at(-1).messages;
+    const wire=wireFor(api,msgs);
+    const prefix=JSON.stringify(wire.system||wire.systemInstruction||wire.messages.filter(m=>m.role==="system"));
+    const turns=wire.contents||wire.messages.filter(m=>m.role!=="system");
+    for(const text of ["玩家对白专属","第一人称","改到东门见","西窗已关","约好九点看展"])assert.ok(prefix.includes(text),text);
+    assert.doesNotMatch(JSON.stringify(turns),/改到东门见|西窗已关/);
+    assert.match(JSON.stringify(turns),/我在门口等你.*我关上西窗/);
+    assert.equal(turns.at(-1).role,"user");
+    assert.match(JSON.stringify(turns.at(-1)),/续写指令，非玩家发言/);
+    const actual=await engine.previewStoryPromptPayload("one",[...savedTurns,{...history[0],rawContent:"等我十分钟。"}],withPhone);
+    assert.equal(actual.messages.at(-1).content,"等我十分钟。");
+    const marked=compat.storyRequest([...rules,{role:"system",content:"时间已改",_debugMeta:{marker:"ShortTerm Event [recent_chat]"}}],api);
+    const tagged=JSON.stringify(wireFor(api,marked));
+    assert.match(tagged,/输入.*过往记录，非本轮发言.*时间已改.*续写指令/);
+  }
+  assert.equal(JSON.stringify(savedTurns),original);
+  boundApi="a";output="你说：「我来。」";requests=[];
+  await assert.rejects(run({...opts,onDiscardDraft:()=>{boundApi="d";}}),/线路已切换/);
+  assert.equal(requests.length,1);boundApi="a";output="我在展厅门口等你。";
   assert.equal(parse(block({...plan,draw:false})),undefined);
   assert.equal(parse(block({...plan,rating:"uncertain"})),undefined);
   assert.equal(parse(block({...plan,rating:"nsfw"})),undefined);
