@@ -669,6 +669,34 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                             </span>
                             <ChevronRight size={18} aria-hidden="true" className="shrink-0" />
                         </button>
+                        <button
+                            type="button"
+                            className="menu-item w-full text-left"
+                            style={{ gap: 12, minHeight: 62, borderRadius: 18, background: "var(--c-card, rgba(255,255,255,.78))" }}
+                            onClick={() => {
+                                if (window !== window.top || location.origin !== "https://lyro-float-phone.netlify.app") {
+                                    onNotice("请在 Float 正式站或原桌面应用里打开。");
+                                    return;
+                                }
+                                if (document.querySelector("[data-progress-check]")) {
+                                    onNotice("正在核对换机状态，完成后再点一次。");
+                                    return;
+                                }
+                                if (location.hash !== "#isline-cloud") {
+                                    history.replaceState(history.state, "", location.pathname + location.search + "#isline-cloud");
+                                }
+                                window.dispatchEvent(new HashChangeEvent("hashchange"));
+                            }}
+                        >
+                            <span className="card-icon card-icon-glass" aria-hidden="true">
+                                <CloudUpload size={22} />
+                            </span>
+                            <span className="menu-label-group min-w-0 flex-1">
+                                <span className="menu-label">与 isline 同步</span>
+                                <span className="menu-desc">世界书 · 角色预设与全局预设</span>
+                            </span>
+                            <ChevronRight size={18} aria-hidden="true" className="shrink-0" />
+                        </button>
                         <div className="settings-data-rules-section">
                             <h3 className="settings-menu-section-title">Data & Rules</h3>
                             <div className="mt-[10px] flex flex-col gap-3">
