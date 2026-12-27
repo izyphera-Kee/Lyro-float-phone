@@ -6,6 +6,7 @@ import { ConfirmDialog } from "./ui/modal";
 import { useAccount } from "@/lib/account-context";
 import { isSelfHostedModeEnabled } from "@/lib/self-hosting";
 import { changeAccountPassword } from "@/lib/account-client";
+import { openPrivateRoutes } from "@/lib/isline-routes.mjs";
 import { ApiSettings } from "./settings/api-settings";
 import { VoiceSettings } from "./settings/voice-settings";
 import { ImageGenerationSettings } from "./settings/image-generation-settings";
@@ -650,6 +651,24 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                             labelClassName="settings-menu-section-title"
                             items={SETTINGS_MENU.filter(item => ["api", "voice"].includes(item.id)).map(makeCardItem)}
                         />
+                        <button
+                            type="button"
+                            className="menu-item w-full text-left"
+                            style={{ gap: 12, minHeight: 62, borderRadius: 18, background: "var(--c-card, rgba(255,255,255,.78))" }}
+                            onClick={() => {
+                                const issue = openPrivateRoutes(account.id);
+                                if (issue) onNotice(issue);
+                            }}
+                        >
+                            <span className="card-icon card-icon-glass" aria-hidden="true">
+                                <GlassIcon name="binding" />
+                            </span>
+                            <span className="menu-label-group min-w-0 flex-1">
+                                <span className="menu-label">私人线路同步</span>
+                                <span className="menu-desc">与屿电配对 · 选择要同步的 API</span>
+                            </span>
+                            <ChevronRight size={18} aria-hidden="true" className="shrink-0" />
+                        </button>
                         <div className="settings-data-rules-section">
                             <h3 className="settings-menu-section-title">Data & Rules</h3>
                             <div className="mt-[10px] flex flex-col gap-3">
