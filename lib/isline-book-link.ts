@@ -1,4 +1,6 @@
 "use client";
+import { mountBookCloud } from "./isline-cloud";
+import { useAccount } from "./account-context";
 import { useEffect } from "react";
 import { watchCommittedBooks } from "./settings-db";
 import type { WorldBookConfig } from "./settings-types";
@@ -23,6 +25,8 @@ export function transferableBooks(rows:WorldBookConfig[], ids:Set<string>){
   }));
 }
 export function IslineBookLink(){
+  const owner=useAccount().account.id;
+  useEffect(()=>mountBookCloud(transferableBooks,owner),[owner]);
   useEffect(()=>{
     const key=location.hash.match(/^#isline-books-([0-9a-f]{32})$/)?.[1];
     const peer=window.opener as Window|null;
