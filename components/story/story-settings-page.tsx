@@ -750,13 +750,6 @@ export function StorySettingsPage(props: StorySettingsPageProps) {
             </select>
           </label>
           {!group && <>
-            <label className="story-settings-field">
-              <span>角色叙述视角</span>
-              <select value={normalized.narrator ?? "inherit"} onChange={event => patchSettings({ narrator: event.target.value as StoryCharacterSettings["narrator"] })}>
-                <option value="inherit">沿用前文与文风</option>
-                <option value="first">第一人称「我」</option><option value="third">第三人称</option>
-              </select>
-            </label>
             <ToggleRow title="检查主角姓名" detail="发现明显换名时，暂停保存本轮回复。多主角或化名剧情可关闭。"
               checked={normalized.guardIdentity !== false} onChange={guardIdentity => patchSettings({ guardIdentity })} />
           </>}
@@ -799,14 +792,14 @@ export function StorySettingsPage(props: StorySettingsPageProps) {
 
         <SettingCard title="生成设置" hint="检查预设条目与生成设置是否重复">
           <div className="story-generation-three-grid">
-            <label className="story-generation-control"><span>用户人称</span><select value={normalized.userPerspective} onChange={(event) => patchSettings({ userPerspective: event.target.value as StoryCharacterSettings["userPerspective"] })}><option value="second">第二人称“你”</option><option value="third">第三人称“TA”</option><option value="username">用户名“{props.userName}”</option></select></label>
+            <div className="story-generation-control"><span>剧情视角</span><span>{group ? "角色用姓名或「他」" : "角色用「我」"} · 玩家用「你」</span></div>
             <label className="story-generation-control"><span>正文文风</span><select value={normalized.activeProseStyleSchemeId} onChange={(event) => patchSettings({ activeProseStyleSchemeId: event.target.value })}>{repo.proseStyleSchemes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
             <div className="story-generation-control story-generation-length"><span>正文字数</span><div><CharLimitInput label="最少" value={normalized.minChars ?? 800} onCommit={(minChars) => patchSettings({ minChars })} /><CharLimitInput label="最多" value={normalized.maxChars ?? 1500} onCommit={(maxChars) => patchSettings({ maxChars })} /></div></div>
           </div>
           <ToggleRow title="引导生成角色心声" detail="结合人设和情境，适量用 *心声内容* 描写角色未说出口的想法" checked={Boolean(normalized.innerThoughtGenerationEnabled)} onChange={(value) => patchSettings({ innerThoughtGenerationEnabled: value })} />
           <ToggleRow title="引导使用重点强调" detail="适量用 **重点内容** 加粗重要的情绪、动作或句子" checked={Boolean(normalized.emphasisGenerationEnabled)} onChange={(value) => patchSettings({ emphasisGenerationEnabled: value })} />
           <p className="story-settings-note">两个开关独立生效，关闭时沿用原预设。</p>
-          <div className="story-auto-requirements-preview"><strong>每轮自动注入</strong><span>人称 · 文风 · 字数将作为最高优先级要求写入每次剧情调用，无需重复填写到额外要求。</span></div>
+          <div className="story-auto-requirements-preview"><strong>每轮自动注入</strong><span>视角跟随单人或多人模式。你的台词、动作和感受留给你写。文风与字数每轮生效。</span></div>
           <ProseStyleEditor showSelector={false} schemes={repo.proseStyleSchemes} activeId={normalized.activeProseStyleSchemeId!} onChange={(proseStyleSchemes, activeProseStyleSchemeId) => { patchRepo({ proseStyleSchemes }); patchSettings({ activeProseStyleSchemeId }); }} />
         </SettingCard>
 

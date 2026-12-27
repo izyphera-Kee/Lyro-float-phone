@@ -68,6 +68,7 @@ import { incrementEventCounter } from "@/lib/memory-storage";
 import { loadBindingConfig, loadPresets, resolveBinding, resolveUserIdentity } from "@/lib/settings-storage";
 import {
   generateStoryCompletion,
+  StoryTurnError,
   getStoryRenderSignature,
   rebuildStorySessionRenderCache,
 } from "@/lib/story-engine";
@@ -1853,6 +1854,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       if (!isCurrentGeneration()) return;
       const historyForGeneration = loadStoryMessages(sessionId);
       const result = await generateStoryCompletion(characterId, historyForGeneration, {
+        sessionId,
         sessionFoldTags: currentSession?.foldTags,
         sessionContextExcludedTags: currentSession?.contextExcludedTags,
         settings: currentSession?.settings,
@@ -1909,6 +1911,10 @@ export function StoryApp({ onClose }: StoryAppProps) {
       }
     } catch (error) {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
+      if (error instanceof StoryTurnError) {
+        if (activeSessionIdRef.current === sessionId) showVoiceNotice(error.message);
+        return;
+      }
       const errText = error instanceof Error ? error.message : "剧情生成失败，请稍后再试。";
       const systemMessage = pushStoryMessage({
         sessionId,
@@ -1953,6 +1959,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     const isCurrentGeneration = () => mountedRef.current && isStoryGenerationRunActive(sessionId, generationRunId);
 
     void generateStoryCompletion(characterId, [...loadStoryMessages(sessionId), virtualMessage], {
+      sessionId,
       sessionFoldTags: session.foldTags,
       sessionContextExcludedTags: session.contextExcludedTags,
       settings: session.settings,
@@ -1998,6 +2005,10 @@ export function StoryApp({ onClose }: StoryAppProps) {
       }
     }).catch((error) => {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
+      if (error instanceof StoryTurnError) {
+        if (activeSessionIdRef.current === sessionId) showVoiceNotice(error.message);
+        return;
+      }
       const text = error instanceof Error ? error.message : "剧情自动开场失败，请点击续写重试。";
       pushStoryMessage({ sessionId, role: "system", rawContent: text, renderedContent: text });
       if (activeSessionIdRef.current === sessionId) setMessages(loadStoryMessages(sessionId));
@@ -2423,6 +2434,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       await waitForStoryGenerationPaint();
       if (!isCurrentGeneration()) return;
       const result = await generateStoryCompletion(characterId, contextMessages, {
+        sessionId,
         sessionFoldTags: currentSession?.foldTags,
         sessionContextExcludedTags: currentSession?.contextExcludedTags,
         settings: currentSession?.settings,
@@ -2461,6 +2473,10 @@ export function StoryApp({ onClose }: StoryAppProps) {
       if (assistantMessage) storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId);
     } catch (error) {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
+      if (error instanceof StoryTurnError) {
+        if (activeSessionIdRef.current === sessionId) showVoiceNotice(error.message);
+        return;
+      }
       const errText = error instanceof Error ? error.message : "重试失败，请稍后再试。";
       const systemMessage = pushStoryMessage({ sessionId, role: "system", rawContent: errText, renderedContent: errText });
       if (activeSessionIdRef.current === sessionId) setMessages(loadStoryMessages(sessionId));
