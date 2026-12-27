@@ -42,7 +42,7 @@ function issueLabel(reason:string|null){
     default:return "保存未确认";
   }
 }
-type Badge = { text:string; color:string; retry?:boolean };
+type Badge = { text:string; color:string; retry?:boolean; busy?:boolean };
 function receiptTime(at:number){
   const date=new Date(at);
   const two=(n:number)=>String(n).padStart(2,"0");
@@ -50,10 +50,78 @@ function receiptTime(at:number){
   return day+two(date.getHours())+":"+two(date.getMinutes());
 }
 
+// Consume the handoff page's one-shot request only after Float is mounted.
+// A normal direct launch installs no worker, input listener or save timer.
+function manualSave(display:(badge:Badge)=>void, running:{current:boolean}){
+  const key="float.link.once.v1";
+  let request:{at:number;auto:boolean;seq:number;device:string};
+  try{
+    const value=sessionStorage.getItem(key);
+    if(!value)return;
+    request=JSON.parse(value);
+  }catch{return;}
+  let disposed=false, deadline=0, worker:Worker|undefined, cancel:(()=>void)|undefined;
+  async function run(){
+    if(disposed)return;
+    sessionStorage.removeItem(key);
+    const valid=()=>request?.auto===enabled() && !localStorage.getItem("float.link.parked.v1") &&
+      (request.auto || (localStorage.getItem("float.link.manual.v6")==="1" && !localStorage.getItem("float.link.guard.v3")));
+    if(!valid() || !Number.isFinite(request.at) || Math.abs(Date.now()-request.at)>120000)return;
+    running.current=true;
+    const prefix=request.auto?"本机可聊":"本机直开";
+    display({text:prefix+" · 正在存档，可以聊天",color:"#175ea1",busy:true});
+    let reason="手动存档未确认，请重新存档。";
+    try{
+      await navigator.locks.request("ai-phone-cloud-backup-v1",{ifAvailable:true},async lock=>{
+        if(!lock){reason="正在等待云备份或恢复完成。";throw Error("busy");}
+        const tabs=(await navigator.locks.query?.())?.held?.filter(l=>l.name==="float-live-v2");
+        if(disposed || !valid())return;
+        if(tabs && tabs.length>1){reason="本机有多个 Float 窗口，请只留一个。";throw Error("tabs");}
+        const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
+        const w=new Worker("/float-idle.mjs?v=65",{type:"module"});
+        worker=w;
+        type Result={away?:boolean;reason?:string;at?:number;omitted?:number;reasons?:Record<string,number>};
+        const result=await new Promise<Result>(done=>{
+          cancel=()=>done({});
+          w.onmessage=e=>done(e.data);
+          w.onerror=()=>done({});
+          deadline=window.setTimeout(()=>done({}),300000);
+          w.postMessage({pending,manual:true,direct:!request.auto,device:request.device,seq:request.seq});
+        });
+        if(disposed || !valid())return;
+        if(result.away){
+          localStorage.setItem("float.link.parked.v1","1");
+          if(window.dispatchEvent(new Event("float-owner-away",{cancelable:true})))location.replace("/?review=local");
+          return;
+        }
+        if(result.reason)reason=result.reason;
+        if(!result.at || !Number.isFinite(result.at) || result.at<=0)throw Error("receipt");
+        localStorage.setItem("float.link.omit.v3",String(result.omitted||0));
+        localStorage.setItem("float.link.counts.v4",JSON.stringify(result.reasons||{}));
+        localStorage.setItem("float.link.at.v3",String(result.at));
+        note("");localStorage.removeItem("float.link.error.v3");
+        display({text:prefix+" · 已存档 "+receiptTime(result.at),color:"#16654c"});
+      });
+    }catch{
+      if(!disposed){
+        note(reason);
+        display({text:prefix+" · "+issueLabel(reason)+" · 查看详情",color:"#995400"});
+      }
+    }finally{
+      running.current=false;
+      worker?.terminate();clearTimeout(deadline);
+    }
+  }
+  // React's development remount must not consume the ticket twice.
+  void Promise.resolve().then(run);
+  return ()=>{disposed=true;cancel?.();worker?.terminate();clearTimeout(deadline);};
+}
+
 // Debounce in the foreground. No database work, network calls or React renders per keystroke.
 export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boolean;blocked:boolean}){
   const [badge,setBadge]=useState<Badge|null>(null);
   const retry=useRef<(()=>void)|null>(null);
+  const manualBusy=useRef(false);
   const active=useRef({app,eligible,blocked});
   useEffect(()=>{
     active.current={app,eligible,blocked};
@@ -61,7 +129,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
   },[app,eligible,blocked]);
   useEffect(()=>{
     // An open manual session also excludes another tab saving a stale copy.
-    // No worker, intervals or input listeners are installed in manual mode.
+    // Automatic scheduling is skipped entirely when disabled.
     function holdSession(){
       let release!:()=>void;
       const live=new Promise<void>(r=>{release=r;});
@@ -74,7 +142,8 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
             const at=Number(localStorage.getItem("float.link.at.v3"));
             const direct=localStorage.getItem("float.link.guard.v3")!=="1";
             const saved=at>0 && Number.isFinite(at);
-            setBadge({text:(direct?"本机直开":"本机可聊")+" · 手动存档"+(saved?" · 上次 "+receiptTime(at):""),color:"#376269"});
+            const failed=localStorage.getItem("float.link.error.v3")==="1";
+            setBadge({text:(direct?"本机直开":"本机可聊")+(failed?" · 存档未确认":" · 手动存档")+(saved?" · 上次 "+receiptTime(at):""),color:failed?"#995400":"#376269"});
             if(typeof navigator.locks?.request==="function")return holdSession();
           }
       }catch{}
@@ -96,7 +165,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
     // Display only confirmed receipt metadata, never the pairing code or message content.
     let saving=false, pendingView=false;
     function refresh(){
-      if(disposed || active.current.app || active.current.blocked || document.hidden)return;
+      if(disposed || manualBusy.current || active.current.app || active.current.blocked || document.hidden)return;
       if(!enabled()){setBadge(null);return;}
       const at=Number(localStorage.getItem("float.link.at.v3"));
       const failed=localStorage.getItem("float.link.error.v3")==="1";
@@ -153,6 +222,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
     async function start(leaving:boolean){
       const {blocked,app,eligible}=active.current;
       if(running || !dirty || disposed || !enabled())return;
+      if(manualBusy.current){schedule();return;}
       if(!leaving && Date.now()-lastEdit<12000){schedule(12000-(Date.now()-lastEdit));return;}
       const idleComposer=()=>!composing && (app==="chat" || app==="story") &&
         !!document.activeElement?.matches(".chat-input-bar textarea.chat-input-textarea,.story-composer textarea");
@@ -160,7 +230,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       if(reason){note(reason);refresh();schedule();return;}
       if(!leaving && !recover && Date.now()-last<45000){schedule(45000-(Date.now()-last));return;}
       running=true;
-      let reasonIfFailed="自动保存未确认，请点「立即手动存档」核对。";
+      let reasonIfFailed="自动保存未确认，请手动存档核对。";
       try{
         await navigator.locks.request("ai-phone-cloud-backup-v1",{ifAvailable:true},async lock=>{
           if(disposed)return;
@@ -171,12 +241,12 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
           // A lock requested while hiding can arrive after the page resumed.
           // Re-evaluate under foreground rules instead of starting a stale job.
           if(leaving !== document.hidden || active.current.app!==app || active.current.blocked || (!leaving && Date.now()-lastEdit<12000) || blockedBy(leaving,idleComposer()))return;
-          note("上次尝试保存时还未完成。请留在桌面稍候，或点「立即手动存档」。");
+          note("上次尝试保存时还未完成。请留在桌面稍候，或重新手动存档。");
           const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
           if(recover){earlyUsed=true;recover=false;}
           dirty=false;saving=true;refresh();
-          const w=new Worker("/float-idle.mjs?v=64",{type:"module"});job=w;
-          type Result={away?:boolean;failed?:boolean;reason?:string;retry?:boolean;at?:number;omitted?:number;reasons?:Record<string,number>};
+          const w=new Worker("/float-idle.mjs?v=65",{type:"module"});job=w;
+          type Result={away?:boolean;failed?:boolean;reason?:string;retry?:boolean; busy?:boolean;at?:number;omitted?:number;reasons?:Record<string,number>};
           const result=await new Promise<Result>(done=>{
             settleJob=()=>done({retry:true});
             w.onmessage=e=>done(e.data);
@@ -228,6 +298,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       window.removeEventListener("offline",refresh);
     };
   },[]);
+  useEffect(()=>manualSave(setBadge,manualBusy),[]);
   if(!badge || app || blocked)return null;
   const content=<>
     <i aria-hidden style={{flex:"none",width:7,height:7,borderRadius:"50%",background:"currentColor"}}/>
@@ -244,7 +315,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       left:"50%",transform:"translateX(-50%)",zIndex:40,width:"max-content",maxWidth:"calc(100vw - 20px)",textAlign:"center"}}>
     {badge.retry
       ? <button type="button" style={{...style,pointerEvents:"auto",minHeight:44}} onClick={()=>retry.current?.()}>{content}</button>
-      : <button type="button" aria-label={badge.text+"，打开保存与换机"}
+      : <button type="button" disabled={badge.busy} aria-label={badge.busy?badge.text:badge.text+"，打开保存与换机"}
           style={{...style,pointerEvents:"auto",minHeight:36,cursor:"pointer"}}
           onClick={()=>{if(!document.querySelector("[data-progress-check]") && !active.current.app && !active.current.blocked)location.replace("/float-link.html");}}>{content}</button>}
   </div>;

@@ -1,6 +1,7 @@
-// node scripts/check-float-manual.mjs (Node 22+). No real data or network.
+// node scripts/check-float-manual.mjs (Node 22.13+). No real data or network.
 import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
+import {stripTypeScriptTypes} from "node:module";
 import vm from "node:vm";
 import {relay} from "../float-relay.mjs";
 import * as db from "../public/float-db.mjs";
@@ -8,6 +9,9 @@ const read = file => readFile(new URL("../public/"+file,import.meta.url),"utf8")
 const html=await read("float-link.html");
 const engine=(await read("float-engine.mjs")).replace(/^import .*$/m,"").replaceAll("export ","");
 const ui=(await read("float-ui.mjs")).replace(/^import .*$/gm,"");
+const idle=(await read("float-idle.mjs")).replace(/^import .*$/gm,"");
+const component=await read("../components/float-auto.tsx");
+const manual=stripTypeScriptTypes(component.slice(component.indexOf("function note("),component.indexOf("// Debounce")));
 const blobs=new Map();
 let version=0,requests=0,fault="",removed=0;
 const expected=await db.hash(await db.hash("float/link/auth/1/"+"a".repeat(64)));
@@ -35,6 +39,8 @@ async function server(url,options){
 function phone(device){
   const values=new Map();
   const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
+  const session=new Map();
+  const sessionStorage={getItem:k=>session.get(k),setItem:(k,v)=>session.set(k,v),removeItem:k=>session.delete(k)};
   const flags=()=>["save.v3","guard.v3","manual.v6","parked.v1"].map(k=>storage.getItem("float.link."+k)||"-").join("");
   let pair={secret:"a".repeat(64),device,seq:3,index:{}}, text="first", received;
   storage.setItem(device==="A"?"float.link.save.v3":"float.link.parked.v1","1");
@@ -44,9 +50,19 @@ function phone(device){
     const el=id=>nodes.get(id);
     const document={getElementById:el,hidden:false,addEventListener(){},querySelectorAll:()=>[]};
     const events={};
-    const window={Worker:class{},addEventListener:(k,f)=>events[k]=f,confirm:()=>true};
+    let url="",jobs=0;
+    class Worker {
+      postMessage(data){
+        jobs++;
+        context.self={postMessage:result=>this.onmessage({data:result})};
+        vm.runInContext("(()=>{"+idle+"})()",context);
+        void context.self.onmessage({data});
+      }
+      terminate(){}
+    }
+    const window={Worker,setTimeout,addEventListener:(k,f)=>events[k]=f,confirm:()=>true};
     const navigator={locks:{request:(key,opts,fn)=>fn({name:key})}};
-    const context=vm.createContext({...db,document,window,navigator,crypto,localStorage:storage,sessionStorage:{removeItem(){}},
+    const context=vm.createContext({...db,document,window,navigator,crypto,localStorage:storage,sessionStorage,Worker,clearTimeout,location:{replace:path=>url=path},
       TextDecoder,ReadableStream,CompressionStream,DecompressionStream,Blob,Response,AbortSignal,fetch:server,TypeError,
       readState:async()=>structuredClone(pair),save:async p=>pair=structuredClone(p),
       scan:async()=>({changes:[["chat","1",null,text]],index:{[db.keyOf("chat","1")]:await db.hash(text)},missing:0,skipped:0,reasons:{}}),
@@ -57,7 +73,25 @@ function phone(device){
       assert.ok(!api.busy());
     }
     await settle();
-    return {el,events,flags,link:api.link(),click:async id=>{
+    const runTicket=vm.runInContext("(()=>{"+manual+";return manualSave;})()",context);
+    return {el,events,flags,link:api.link(),save:async()=>{
+      const before=requests, wasDirect=flags()==="--1-";
+      url="";
+      await el("saveNow").onclick();await settle();
+      assert.equal(url,"/");
+      if(wasDirect)assert.equal(requests,before);
+      const prior=jobs, badges=[],busy={current:false};
+      runTicket(b=>badges.push(b),busy)(); // strict mode remount
+      runTicket(b=>badges.push(b),busy);
+      await Promise.resolve();
+      assert.ok(busy.current);
+      assert.match(badges[0].text,/可以聊天/);
+      for(let i=0;busy.current && i<500;i++)await new Promise(r=>setTimeout(r,2));
+      assert.ok(!busy.current);
+      assert.equal(runTicket(()=>{},busy),undefined);
+      assert.equal(jobs,prior+1);
+      return badges.at(-1).text;
+    },click:async id=>{
       assert.ok(!el(id).hidden,id);
       await el(id).onclick();await settle();
     }};
@@ -69,7 +103,8 @@ let a=await android.open();
 assert.equal(requests,0);
 await a.link.commit({id:"base",seq:3,from:"B",to:"A",stage:"ready"},null);
 const head=async()=> (await a.link.head()).head;
-await a.click("saveNow");
+assert.match(await a.save(),/已存档/);
+a=await android.open();
 const first=(await head()).snap;
 assert.ok(first?.parts);
 let b=await peer.open();
@@ -89,33 +124,59 @@ await b.click("take");
 assert.match(b.el("error").textContent,/另一台刚更新/);
 assert.equal(peer.received(),undefined);
 console.log("PASS: pause retains old save, offline reopen, stale takeover blocked");
-await a.click("saveNow");
-assert.equal(a.flags(),"-11-");
-assert.equal((await head()).snap.id,first.id);
-assert.equal((await head()).held,undefined);
+assert.match(await a.save(),/已存档/);
+a=await android.open();
+assert.equal(a.flags(),"--1-");
+assert.equal((await head()).held.id,first.id);
+assert.equal((await head()).snap,undefined);
 assert.equal(a.el("auto")["aria-checked"],"false");
+b=await peer.open();assert.equal(b.el("take").hidden,true);
+android.change("second");
+fault="lost";
+assert.match(await a.save(),/连接中断/);
+a=await android.open();
+assert.equal(a.flags(),"--1-");
+assert.equal(a.el("receipt").dataset.kind,"warn");
+assert.equal(a.el("allow").hidden,true);
+assert.notEqual((await head()).held.id,first.id);
+assert.equal((await head()).snap,undefined);
+assert.match(await a.save(),/已存档/);
+a=await android.open();
+const second=(await head()).held;
+const oldSize=blobs.size;
+await a.click("allow");
+assert.equal(blobs.size,oldSize);
+assert.equal(a.flags(),"-11-");
+assert.equal((await head()).snap.id,second.id);
+assert.equal((await head()).held,undefined);
+console.log("PASS: one-shot background saves stay private, lost receipt cannot be offered, explicit share");
 fault="reject";
 await a.click("pause");
 assert.equal(a.flags(),"-11-");
-assert.equal((await head()).snap.id,first.id);
-await a.click("check");await a.click("pause");
-assert.equal(a.flags(),"--1-");
-android.change("second");
-fault="lost";
-await a.click("saveNow");
-assert.equal(a.flags(),"-11-");
-assert.equal(a.el("receipt").dataset.kind,"warn");
-assert.notEqual((await head()).snap.id,first.id);
+assert.equal((await head()).snap.id,second.id);
 a=await android.open();
-await a.click("pause");
+assert.match(await a.save(),/已存档/);
+a=await android.open();
+assert.equal(a.flags(),"--1-");
+assert.equal((await head()).snap,undefined);
+fault="lost";
+await a.click("allow");
+assert.equal(a.flags(),"-11-");
+assert.equal((await head()).snap.id,second.id);
+a=await android.open();await a.click("pause");
 assert.equal(a.flags(),"--1-");
 await a.click("auto");await a.click("enable");
 assert.equal(a.flags(),"1---");
-console.log("PASS: manual stays manual, conflicting writes, lost acknowledgement, re-enable");
-await a.click("saveNow");
+assert.match(await a.save(),/已存档/);
+a=await android.open();await a.click("auto");
+assert.equal(a.flags(),"--1-");
+console.log("PASS: recover legacy offers, failed pause, lost share acknowledgement and auto re-enable");
+android.change("third");
+assert.match(await a.save(),/已存档/);
+a=await android.open();await a.click("allow");
 b=await peer.open();await b.click("take");
-assert.equal(peer.received(),"second");
-await a.click("auto");
+assert.equal(peer.received(),"third");
+await a.click("pause");
 assert.ok(a.flags().endsWith("1"));
 assert.equal((await head()).to,"B");
 assert.equal(a.el("controls").hidden,true);

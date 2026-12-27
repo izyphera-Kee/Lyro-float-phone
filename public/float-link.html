@@ -78,9 +78,10 @@ dialog p{white-space:pre-line}
 <details id="consent" hidden><summary>开启前请确认</summary>
 <p>开启后，Float 会在空闲和退到后台时尝试保存。换机前请手动存档并等保存成功。</p>
 <p>本站 Netlify 会保留一份加密进度，含聊天、剧情、角色、记忆、朋友圈、部分插件和关联新媒体。会用到流量与存储，接管后尝试清除。请另存完整备份。</p>
-<small>重新打开或切回 Float 时需联网核对。关闭后保留上次加密存档，暂停另一台手机接续，直到你再次保存。</small>
+<small>重新打开或切回 Float 时需联网核对。关闭后保留上次加密存档，暂停另一台手机接续。手动存档后仍可本机直开。</small>
 <button id="enable" class="primary">同意并开启自动保存</button></details>
 <button id="saveNow" class="primary" hidden>立即手动存档</button>
+<button id="allow" hidden>允许另一台接续</button>
 <button id="pause" hidden>暂停换机，恢复本机直开</button>
 <small id="saveHelp"></small>
 </div>
@@ -120,4 +121,4 @@ dialog p{white-space:pre-line}
 </div></main>
 <dialog id="question" aria-labelledby="prompt"><p id="prompt"></p>
 <button class="primary" id="yes"></button><button id="no" autofocus>取消</button></dialog>
-<script type="module" src="/float-ui.mjs?v=64"></script></html>
+<script type="module" src="/float-ui.mjs?v=65"></script></html>
