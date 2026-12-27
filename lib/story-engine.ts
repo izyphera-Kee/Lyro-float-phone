@@ -1,4 +1,4 @@
-import { storyRequest, storyRoutes, storyVoice, storyTurnIssue, unexpectedLead } from "./story-compat";
+import { storyRequest, storyRoutes, storyVoice, storyTurnIssue } from "./story-compat";
 import { loadShownImageDataUrl, STORY_REFERENCE_IMAGE_CONTEXT, formatStoryImageInput } from "./shown-image";
 import { loadCharacters } from "./character-storage";
 import {
@@ -310,7 +310,7 @@ export async function generateStoryCompletion(
   const macroEngine = new MacroEngine(character.name, userIdentity?.name ?? "用户");
   const routes = storyRoutes(apiConfig, loadApiConfigs(), options?.settings?.backupApiIds, Boolean(history.at(-1)?.imageRef));
   const omitted = "think,thinking,reasoning,analysis,story_status,story_theater,summary," + summaryTag;
-  const inspect = (text: string) => storyTurnIssue(text, character.name, userIdentity?.name || "", cast.group);
+  const inspect = (text: string) => storyTurnIssue(text, character.name, userIdentity?.name || "");
   // Buffer the unfinished paragraph. A packet boundary can fall between a
   // player's name and the dialogue tag, or inside an auxiliary XML section.
   let stream = "", shown = 0, held = false;
@@ -339,6 +339,15 @@ export async function generateStoryCompletion(
         }
         messages = await prepareMessages();
       }
+      // The user may have changed endpoints while the draft was streaming.
+      // Do not send the refreshed context to a stale route or a new one.
+      const slot = resolveBinding(loadBindingConfig(), characterId, "story");
+      const current = loadApiConfigs();
+      if (slot.apiConfigId !== apiConfig.id || [apiConfig, used].some(route => {
+        const live = current.find(c => c.id === route.id);
+        return !live || live.baseUrl !== route.baseUrl || live.defaultModel !== route.defaultModel
+          || live.provider !== route.provider || live.apiKey !== route.apiKey;
+      })) throw new StoryTurnError("剧情线路已切换，已停止重写，原剧情已保留。");
       messages = [...messages, rule(correction)];
     }
     let sent = messages;
@@ -386,29 +395,19 @@ export async function generateStoryCompletion(
       }
     }
     throwIfAborted(options?.signal);
-    const single = !cast.group;
     const storyText = stripStoryIllustrationBlock(rawOutput)
       .replace(/<(\/?)story[-_](status|theater)\s*>/gi, (_, end, tag) => "<" + end + "story_" + tag.toLowerCase() + ">");
     const visible = stripContextExcludedTags(storyText, omitted);
     if (!visible.trim()) throw new ChatEngineError("没有收到剧情正文，请重试。");
-    if (single && options?.settings?.guardIdentity !== false && unexpectedLead(visible, character.name,
-      sent.map(m => typeof m.content === "string" ? m.content : m.content.map(part => part.type === "text" ? part.text : "").join("")).join("\n"))) {
-      throw new ChatEngineError("疑似主角姓名错位，这次回复未保存。可用指令重试，或在剧情设置中关闭姓名检查。");
-    }
-    const issue = inspect(visible);
-    if (issue) {
-      if (correction) throw new StoryTurnError(issue === "player"
-        ? "重写后仍替你作了回应，未写入剧情。"
-        : "重写后叙述人称仍有误，未写入剧情。");
+    if (inspect(visible)) {
+      if (correction) throw new StoryTurnError("重写后仍替你写了对白，原剧情已保留。");
       stream = "";
       shown = 0;
       held = false;
       options?.onDiscardDraft?.();
       throwIfAborted(options?.signal);
-      const focus = issue === "player" ? "删去代写给玩家的对白、动作和反应，停在玩家作答之前。" : "逐句核对旁白的叙述人称。";
       try {
-        return await attempt("【本轮纠正】" + focus + (cast.group ? "多人旁白用角色名或他。" : "角色用我叙述。")
-          + "玩家只称你。沿用原情境从头写本轮，保持原有输出格式，不提纠正过程。");
+        return await attempt("【本轮纠正】不要代写玩家对白。从原情境接着写角色的下一步，到需要玩家开口时停笔。沿用指定格式，略去纠正说明。");
       } catch (error) {
         throwIfAborted(options?.signal);
         if (error instanceof StoryTurnError) throw error;
@@ -525,11 +524,11 @@ async function buildStoryPromptMessages(
     characterRelations: independent || isEnsemble ? null : undefined,
     dwellingContext: independent || isEnsemble ? null : undefined,
   });
-  if (independent && openingSnapshot) messages.push({ role: "system", content: "本次是独立剧情。开场参考记忆仅来自创建时保存的最近记忆，不代表本次剧情会写入角色记忆；之后的独立剧情只在本会话内延续，不补入新的外部经历。" });
+  if (independent && openingSnapshot) messages.push({ role: "system", _debugMeta: { marker: "story-state" }, content: "本次是独立剧情。开场参考记忆仅来自创建时保存的最近记忆，不代表本次剧情会写入角色记忆；之后的独立剧情只在本会话内延续，不补入新的外部经历。" });
   // Keep the newest plot state even when older full prose no longer fits the
   // transport budget. Never rewrite or delete the saved story messages.
   const latestSummary = [...history].reverse().find(message => message.role === "assistant")?.storySummary;
-  if (latestSummary?.trim()) messages.push({ role: "system", content: `# 最近剧情状态\n这是本线最近保存的摘要。后续聊天、剧情动作和用户新输入优先，已完成的约定不要重复演一遍。\n${latestSummary.trim()}` });
+  if (latestSummary?.trim()) messages.push({ role: "system", _debugMeta: { marker: "story-state" }, content: `# 最近剧情状态\n这是本线最近保存的摘要。后续聊天、剧情动作和用户新输入优先，已完成的约定不要重复演一遍。\n${latestSummary.trim()}` });
   const shownImage = history.at(-1);
   if (shownImage?.role === "user" && shownImage.imageRef) {
     const url = await loadShownImageDataUrl(shownImage.imageRef);
@@ -591,6 +590,7 @@ async function buildStoryPromptMessages(
     ].filter(Boolean).join("\n")).join("\n\n");
     messages.push({
       role: "system",
+      _debugMeta: { marker: "story-state" },
       content: `# 最高优先级：多人群像剧情\n这是平等的多人群像故事，不存在默认主角。API 绑定所使用的第一个角色仅是技术入口，不代表叙事中心。\n\n${roster}\n\n强制叙事规则：\n- 使用中立的第三人称旁白推进整体场景；旁白不得自称“我”。\n- “我”只能出现在某个角色真正说出口的第一人称对白中，且必须能明确判断说话者。\n- 根据现场语境，让每个在场角色都有符合人设的观察、动作、反应或对白；不要求机械轮流说话，但不得长期由一个角色垄断叙事。\n- 不得把多人合并成同一个人格，不得让第一个角色替其他人思考，也不要替用户决定心理或行动。`,
     });
   }
@@ -607,7 +607,7 @@ async function buildStoryPromptMessages(
   if (!independent && settings?.floatingPhoneInContext && floatingChatContext) {
     const liveChat = typeof floatingChatContext === "function" ? floatingChatContext() : floatingChatContext;
     if (liveChat.trim()) {
-      messages.push({ role: "system", content: `# 悬浮小手机最近线上聊天\n以下记录用于衔接线上与线下剧情，不要逐字复述：\n${liveChat.trim()}` });
+      messages.push({ role: "system", _debugMeta: { marker: "story-state" }, content: `# 悬浮小手机最近线上聊天\n以下记录用于衔接线上与线下剧情，不要逐字复述：\n${liveChat.trim()}` });
     }
   }
   // A retried automatic opening can have no persisted user turn. Supply an
@@ -617,6 +617,9 @@ async function buildStoryPromptMessages(
   }
   if (retryInstruction?.trim()) {
     messages.push(rule("【本次重新生成额外要求】仅本次有效，不复述指令。\n" + retryInstruction.trim()));
+  }
+  if (!isEnsemble && settings?.guardIdentity !== false) {
+    messages.push(rule("主角姓名沿用「" + character.name + "」，别把示例、配角或地名当成主角。"));
   }
   messages.push(rule(storyVoice(character.name, userIdentity?.name ?? "用户", isEnsemble)));
   messages.push(rule(buildStoryBodyFormatPrompt(settings)));
