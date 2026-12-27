@@ -24,13 +24,13 @@ export default async function shelf(request){
   if(request.method==='GET'){
    const store=getStore({name:'isline-world-v1',consistency:'strong'})
    await store.getMetadata('health-v1')
-   return send(200,{protocol:'isline-shelf/1',storage:'ready'})
+   return send(200,{protocol:'isline-shelf/1',storage:'ready',twoWay:true})
   }
   if(request.method!=='POST'||!safeOrigin(origin)||request.headers.get('content-type')?.split(';')[0]!=='application/json')return send(403)
   if(Number(request.headers.get('content-length'))>4200900)return send(413)
   let x
   try{const raw=await request.text(); if(raw.length>4200900)return send(413);x=JSON.parse(raw)}catch{return send(400)}
-  if(!hex64(x?.proof)||!['start','check','read','put','end'].includes(x.op))return send(400)
+  if(!hex64(x?.proof)||!['start','check','read','put','reply','take','end'].includes(x.op))return send(400)
   const id=await digest('slot/1/'+x.proof)
   const store=getStore({name:'isline-world-v1',consistency:'strong'})
   if(x.op==='start'){
@@ -46,15 +46,31 @@ export default async function shelf(request){
   if(!entry||entry.metadata?.closed)return send(410)
   const {rev,at}=entry.metadata
   if(!Number.isSafeInteger(rev)||rev<0||!entry.etag)return send(503)
-  if(x.op==='check'||(x.op==='read'&&(rev===0||x.rev===rev)))return send(200,{rev,at})
-  if(x.op==='read'){
+  const pending=entry.metadata.pending||'',twoWay=entry.metadata.twoWay===true
+  const state={rev,at,twoWay,pending}
+  if(x.op==='check'||(x.op==='read'&&(rev===0||x.rev===rev)))return send(200,state)
+  if(x.op==='take'&&origin!==app)return send(403)
+  if(x.op==='reply'&&(!twoWay||!rev||origin===app))return send(403)
+  if(['reply','put'].includes(x.op)){
+   if((x.op==='put'&&origin!==app)||typeof x.box!=='string'||x.box.length>4200000||x.box.length<52||!/^[a-zA-Z0-9+/]+=*$/.test(x.box))return send(400)
+   if(x.rev!==rev||pending&&(x.op==='reply'||x.ack!==pending))return send(409)
+  }
+  // Keep the original snapshot readable while a single sealed reply is in flight.
+  // Conditional replacement prevents either side from dropping a concurrent write.
+  if(['read','reply','take'].includes(x.op)){
    const item=await store.getWithMetadata(id,{type:'text'})
    if(!item||item.metadata?.closed)return send(410)
-   return send(200,{rev:item.metadata.rev,at:item.metadata.at,box:item.data})
+   if(item.etag!==entry.etag)return send(409)
+   if(x.op==='reply'){
+    const metadata={...state,pending:webcrypto.randomUUID()}
+    const result=await store.set(id,JSON.stringify({original:item.data,reply:x.box}),{metadata,onlyIfMatch:entry.etag})
+    return result.modified?send(200,metadata):send(409)
+   }
+   if(x.op==='take'&&(!pending||pending!==x.pending||rev!==x.rev))return send(409)
+   const boxes=pending?JSON.parse(item.data):{original:item.data}
+   return send(200,{...state,box:x.op==='take'?boxes.reply:boxes.original})
   }
-  if(x.op==='put'&&(origin!==app||typeof x.box!=='string'||x.box.length>4200000||x.box.length<52||!/^[a-zA-Z0-9+/]+=*$/.test(x.box)))return send(400)
-  if(x.op==='put'&&x.rev!==rev)return send(409)
-  const closed=x.op==='end',meta={rev:rev+1,at:Date.now(),closed}
+  const closed=x.op==='end',meta={rev:rev+1,at:Date.now(),closed,twoWay:!closed&&x.twoWay===true}
   const result=await store.set(id,closed?'closed':x.box,{metadata:meta,onlyIfMatch:entry.etag})
   return result.modified?send(200,meta):send(409)
  }catch{return send(503)}
