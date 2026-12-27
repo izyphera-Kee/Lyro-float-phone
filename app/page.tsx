@@ -133,6 +133,7 @@ function ProgressCheck({phase, resume, retry, notice, cancel}: {
     } : {inset:0, padding:"32vh 24px 0"})
   }}>
     {message}
+    {!resume && !failed && phase!=="link" && <button style={{display:"block",margin:"20px auto",padding:"10px 18px",minHeight:46,borderRadius:18,background:"#e3f1ef"}} onClick={link}>自动保存与手动存档</button>}
     {!failed && canCancel && <button style={{marginLeft:12,minHeight:40}} onClick={cancel}>取消</button>}
     {failed && <div style={{marginTop:8,display:"flex",justifyContent:"center",gap:24}}>
       <button style={{minHeight:44,minWidth:48}} onClick={phase==="link"?()=>location.reload():retry}>重试</button>
@@ -223,7 +224,7 @@ export default function HomePage() {
         allow();
       }
       try{
-        const current=warm ?? new Worker("/float-idle.mjs?v=43",{type:"module"});
+        const current=warm ?? new Worker("/float-idle.mjs?v=64",{type:"module"});
         warm=undefined;
         worker=current;
         const settle=(result:Parameters<typeof finish>[0])=>{

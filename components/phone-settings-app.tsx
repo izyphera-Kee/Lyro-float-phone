@@ -697,6 +697,19 @@ export function PhoneSettingsApp({ onClose, onNotice }: SettingsPageProps) {
                             </span>
                             <ChevronRight size={18} aria-hidden="true" className="shrink-0" />
                         </button>
+                        <button
+                            type="button"
+                            className="menu-item w-full text-left"
+                            style={{ gap: 12, minHeight: 62, borderRadius: 18, background: "var(--c-card, rgba(255,255,255,.78))" }}
+                            onClick={() => window.location.replace("/float-link.html")}
+                        >
+                            <span className="card-icon card-icon-glass" aria-hidden="true"><HardDrive size={22} /></span>
+                            <span className="menu-label-group min-w-0 flex-1">
+                                <span className="menu-label">保存与换机</span>
+                                <span className="menu-desc">自动保存开关 · 手动存档 · 本机直开</span>
+                            </span>
+                            <ChevronRight size={18} aria-hidden="true" className="shrink-0" />
+                        </button>
                         <div className="settings-data-rules-section">
                             <h3 className="settings-menu-section-title">Data & Rules</h3>
                             <div className="mt-[10px] flex flex-col gap-3">
