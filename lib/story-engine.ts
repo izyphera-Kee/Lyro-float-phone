@@ -12,7 +12,7 @@ import {
 } from "./settings-storage";
 import type { ApiConfig, PresetConfig, RegexConfig, WorldBookConfig } from "./settings-types";
 import { assemblePromptPayload, type LLMMessage } from "./llm-prompt-assembler";
-import { previewMessagesForApi, sendLLMRequest, sendLLMRequestPreferStream, sendLLMStreamRequest, shouldFallbackFromStreamError, ChatEngineError } from "./chat-engine";
+import { previewMessagesForApi, sendLLMRequest, sendLLMStreamRequest, shouldFallbackFromStreamError, ChatEngineError } from "./chat-engine";
 import { loadMemoryConfig } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
 import { formatCoreMemories, formatLongTermMemories } from "./memory-injector";
@@ -85,6 +85,7 @@ export type StoryGenerationOptions = {
   retryInstruction?: string;
   onProgress?: (status: string) => void;
   onDelta?: (text: string) => void;
+  onDiscardDraft?: () => void;
   signal?: AbortSignal;
 };
 
@@ -320,9 +321,9 @@ export async function generateStoryCompletion(
   // player's name and the dialogue tag, or inside an auxiliary XML section.
   let stream = "", shown = 0, held = false;
   const preview = (delta: string) => {
-    if (!options?.onDelta || held) return;
+    if (!options?.onDelta) return;
     stream += delta;
-    if (!delta.includes("\n")) return;
+    if (held || !delta.includes("\n")) return;
     const end = stream.lastIndexOf("\n") + 1;
     const block = stream.slice(shown, end);
     if (/<[a-z]/i.test(block) || inspect(block)) { held = true; return; }
@@ -330,86 +331,106 @@ export async function generateStoryCompletion(
     options.onDelta(block);
   };
   let used = apiConfig;
-  let sent = llmMessages;
-  let rawOutput = "";
-  for (const route of routes) {
-    throwIfAborted(options?.signal);
-    used = route;
-    sent = storyRequest(llmMessages, route, route === apiConfig ? options?.settings?.modelFamily : "auto");
-    let receivedDelta = false;
-    let receivedReasoning = false;
-    try {
-      const onRequestStart = () => options?.onProgress?.(route === apiConfig ? "等待接口回复" : "正在使用备用线路 · " + route.defaultModel);
-      if (options?.globalSettings?.streamingEnabled) {
-        try {
-          const streamed = await sendLLMStreamRequest(route, preset, sent, regexes, {
-            characterName: character.name,
-          }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal }, {
-            onReasoningDelta: () => {
-              if (!receivedReasoning && !receivedDelta) options.onProgress?.("已收到推理，等待正文");
-              receivedReasoning = true;
-            },
-            onDelta: (text) => {
-              receivedDelta = true;
-              preview(text);
-            },
-          });
-          rawOutput = streamed.content;
-        } catch (error) {
-          // Only an explicit SSE incompatibility can fall back once to a plain
-          // request. Network/timeout failures and any reasoning or text never retry.
-          if (receivedDelta || receivedReasoning || options.signal?.aborted || !shouldFallbackFromStreamError(error)) throw error;
-          rawOutput = await sendLLMRequest(route, preset, sent, regexes, {
-            characterName: character.name,
-          }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
+  let plainRoute: ApiConfig | undefined;
+  // One correction per turn, with the same prompt snapshot and the route
+  // that supplied the rejected draft. Do not feed that draft into history.
+  const attempt = async (correction?: string): Promise<StoryGenerationResult> => {
+    const messages = correction ? [...llmMessages, rule(correction)] : llmMessages;
+    let sent = messages;
+    let rawOutput = "";
+    for (const route of correction ? [used] : routes) {
+      throwIfAborted(options?.signal);
+      used = route;
+      sent = storyRequest(messages, route, route === apiConfig ? options?.settings?.modelFamily : "auto");
+      let receivedDelta = false;
+      let receivedReasoning = false;
+      try {
+        const onRequestStart = () => options?.onProgress?.(correction ? "正在整理剧情" : route === apiConfig ? "等待接口回复" : "正在使用备用线路 · " + route.defaultModel);
+        // Keep the successful transport for corrections, even if streaming
+        // was rejected on the first pass. A correction gets one network call.
+        const requestOptions = { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal };
+        const meta = { characterName: character.name };
+        const plain = () => sendLLMRequest(route, preset, sent, regexes, meta, requestOptions);
+        if (plainRoute === route) {
+          rawOutput = await plain();
+        } else {
+          try {
+            const streamed = await sendLLMStreamRequest(route, preset, sent, regexes, meta, requestOptions, {
+              onReasoningDelta: () => {
+                if (!receivedReasoning && !receivedDelta && options?.globalSettings?.streamingEnabled) options.onProgress?.("已收到推理，等待正文");
+                receivedReasoning = true;
+              },
+              onDelta: (text) => {
+                receivedDelta = true;
+                if (options?.globalSettings?.streamingEnabled) preview(text);
+              },
+            });
+            rawOutput = streamed.content;
+          } catch (error) {
+            if (correction || receivedDelta || receivedReasoning || options?.signal?.aborted || !shouldFallbackFromStreamError(error)) throw error;
+            plainRoute = route;
+            rawOutput = await plain();
+          }
         }
-      } else {
-        // 关闭逐字显示时仍优先使用流式传输，在后台收齐全文后一次性展示，避免 iOS 长请求超时。
-        rawOutput = await sendLLMRequestPreferStream(route, preset, sent, regexes, {
-          characterName: character.name,
-        }, { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal });
+        break;
+      } catch (error) {
+        // Retry only an actual HTTP rejection before any output, never a
+        // timeout, SSE error, interrupted generation or user cancellation.
+        if (correction || receivedDelta || receivedReasoning || options?.signal?.aborted || route === routes.at(-1)
+          || !(error instanceof ChatEngineError) || ![429, 503].includes(error.httpStatus ?? 0)) throw error;
       }
-      break;
-    } catch (error) {
-      // Retry only an actual HTTP rejection before any output, never a
-      // timeout, SSE error, interrupted generation or user cancellation.
-      if (receivedDelta || receivedReasoning || options?.signal?.aborted || route === routes.at(-1)
-        || !(error instanceof ChatEngineError) || ![429, 503].includes(error.httpStatus ?? 0)) throw error;
     }
-  }
-  throwIfAborted(options?.signal);
-  const single = !cast.group;
-  const storyText = stripStoryIllustrationBlock(rawOutput)
-    .replace(/<(\/?)story[-_](status|theater)\s*>/gi, (_, end, tag) => "<" + end + "story_" + tag.toLowerCase() + ">");
-  const visible = stripContextExcludedTags(storyText, omitted);
-  if (!visible.trim()) throw new ChatEngineError("没有收到剧情正文，请重试。");
-  if (single && options?.settings?.guardIdentity !== false && unexpectedLead(visible, character.name,
-    sent.map(m => typeof m.content === "string" ? m.content : m.content.map(part => part.type === "text" ? part.text : "").join("")).join("\n"))) {
-    throw new ChatEngineError("疑似主角姓名错位，这次回复未保存。可用指令重试，或在剧情设置中关闭姓名检查。");
-  }
-  const issue = inspect(visible);
-  if (issue) throw new StoryTurnError(issue === "player"
-    ? "这段替你作了回应，未写入剧情。请重试。"
-    : "这段的叙述人称有误，未写入剧情。请重试。");
-  const parsed = parseStoryResponse(storyText, regexes, {
-    summaryTag,
-    foldTags: effectiveFoldTags,
-    macroEngine,
-    activeTags: ["story"],
-  });
-  if (stream.length > shown) options?.onDelta?.(stream.slice(shown));
-  return {
-    rawText: parsed.rawText,
-    renderedText: parsed.renderedText,
-    storySummary: parsed.summaryText,
-    regexSignature,
-    parserVersion: STORY_PARSER_VERSION,
-    illustration: illustrationSettings ? readStoryIllustration(rawOutput, illustrationSettings, characterId, cast.ids, cast.group ? "group" : "single") : undefined,
-    promptMessages: sent,
-    model: used.defaultModel,
-    apiId: used.id,
-    presetName: preset?.name || "默认预设",
+    throwIfAborted(options?.signal);
+    const single = !cast.group;
+    const storyText = stripStoryIllustrationBlock(rawOutput)
+      .replace(/<(\/?)story[-_](status|theater)\s*>/gi, (_, end, tag) => "<" + end + "story_" + tag.toLowerCase() + ">");
+    const visible = stripContextExcludedTags(storyText, omitted);
+    if (!visible.trim()) throw new ChatEngineError("没有收到剧情正文，请重试。");
+    if (single && options?.settings?.guardIdentity !== false && unexpectedLead(visible, character.name,
+      sent.map(m => typeof m.content === "string" ? m.content : m.content.map(part => part.type === "text" ? part.text : "").join("")).join("\n"))) {
+      throw new ChatEngineError("疑似主角姓名错位，这次回复未保存。可用指令重试，或在剧情设置中关闭姓名检查。");
+    }
+    const issue = inspect(visible);
+    if (issue) {
+      if (correction) throw new StoryTurnError(issue === "player"
+        ? "重写后仍替你作了回应，未写入剧情。"
+        : "重写后叙述人称仍有误，未写入剧情。");
+      stream = "";
+      shown = 0;
+      held = false;
+      options?.onDiscardDraft?.();
+      throwIfAborted(options?.signal);
+      const focus = issue === "player" ? "删去代写给玩家的对白、动作和反应，停在玩家作答之前。" : "逐句核对旁白的叙述人称。";
+      try {
+        return await attempt("【本轮纠正】" + focus + (cast.group ? "多人旁白用角色名或他。" : "角色用我叙述。")
+          + "玩家只称你。沿用原情境从头写本轮，保持原有输出格式，不提纠正过程。");
+      } catch (error) {
+        throwIfAborted(options?.signal);
+        if (error instanceof StoryTurnError) throw error;
+        throw new StoryTurnError("自动重写未完成，原剧情已保留。");
+      }
+    }
+    const parsed = parseStoryResponse(storyText, regexes, {
+      summaryTag,
+      foldTags: effectiveFoldTags,
+      macroEngine,
+      activeTags: ["story"],
+    });
+    if (stream.length > shown) options?.onDelta?.(stream.slice(shown));
+    return {
+      rawText: parsed.rawText,
+      renderedText: parsed.renderedText,
+      storySummary: parsed.summaryText,
+      regexSignature,
+      parserVersion: STORY_PARSER_VERSION,
+      illustration: illustrationSettings ? readStoryIllustration(rawOutput, illustrationSettings, characterId, cast.ids, cast.group ? "group" : "single") : undefined,
+      promptMessages: sent,
+      model: used.defaultModel,
+      apiId: used.id,
+      presetName: preset?.name || "默认预设",
+    };
   };
+  return attempt();
 }
 
 async function buildStoryPromptMessages(

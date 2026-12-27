@@ -51,9 +51,10 @@ const request = async (api,preset,messages,rx,meta,opts,cb) => {
   return cb ? {content:output} : output;
 };
 mock("lib/chat-engine.ts",{
-  ChatEngineError,shouldFallbackFromStreamError:()=>false,sendLLMRequestPreferStream:request,sendLLMStreamRequest:request,
+  ChatEngineError,shouldFallbackFromStreamError:e=>e.message==="unsupported SSE",sendLLMRequestPreferStream:request,sendLLMStreamRequest:request,
   previewMessagesForApi:(_api,_preset,m)=>m,
   async sendLLMRequest(api,preset,messages) {
+    if(api.id==="a")return request(api,preset,messages);
     plans++;assert.equal(api.id,"b"); assert.equal(preset,null);
     assert.equal(messages.at(-1).content,"我在展厅门口等你。"); return await planReply();
   },
@@ -102,7 +103,7 @@ async function main(){
     output=body;
     const n=requests.length;
     await assert.rejects(run(legacy),engine.StoryTurnError,body);
-    assert.equal(requests.length,n+1);
+    assert.equal(requests.length,n+2);
   }
   for(const body of [clean,"我在你身旁坐下。\n「小木，你说，我听着。」","「他怎么说？」我抬头看你。",
     "我接过你递来的那本书。","我在窗边等你。<summary>小木点头。</summary><story_status>林岸抬手。</story_status>"]){
@@ -119,10 +120,34 @@ async function main(){
   let seen="";
   output="我推开门。\n你轻声回答：「好。」\n";
   reject=(_,cb)=>{ for(const ch of output)cb.onDelta(ch); };
-  await assert.rejects(run({...legacy,onDelta:x=>{seen+=x;}}),engine.StoryTurnError);
+  await assert.rejects(run({...legacy,onDiscardDraft:()=>{seen="";},onDelta:x=>{seen+=x;}}),engine.StoryTurnError);
   assert.equal(seen,"我推开门。\n");
   seen="";output=clean;await run({...legacy,onDelta:x=>{seen+=x;}});assert.equal(seen,clean);
-  reject=undefined;
+  for (const [options, bad, ok] of [[legacy,"我打开窗。\n你点点头。",clean],[group,clean,multi]]) {
+    requests=[]; seen=""; let resets=0;
+    reject=(_,cb)=>{output=requests.length===1?bad:ok;cb.onDelta(output);};
+    const fixed=await engine.generateStoryCompletion("one",[],{...options,onDelta:x=>{seen+=x;},onDiscardDraft:()=>{resets++;seen="";}});
+    assert.equal(resets,1);assert.equal(seen,ok);assert.equal(fixed.rawText,ok);
+    assert.deepEqual(requests.map(r=>r.id),["a","a"]);
+    assert.doesNotMatch(JSON.stringify(requests[0].messages),/本轮纠正/);
+    assert.match(JSON.stringify(requests[1].messages),/本轮纠正/);
+    assert.ok(!JSON.stringify(requests[1].messages).includes(JSON.stringify(bad).slice(1,-1)));
+  }
+  requests=[];reject=api=>{
+    if(api.id==="a")throw new ChatEngineError("busy",429);
+    output=requests.length===2?"你摇摇头。":clean;
+  };
+  assert.equal((await run()).rawText,clean);assert.deepEqual(requests.map(x=>x.id),["a","b","b"]);
+  requests=[];reject=()=>{if(requests.length>1)throw new ChatEngineError("busy",503);output="你摇摇头。";};
+  await assert.rejects(run(),engine.StoryTurnError);assert.deepEqual(requests.map(x=>x.id),["a","a"]);
+  // A provider that only supports plain replies should not get probed again.
+  requests=[];let streams=0;
+  reject=(_,cb)=>{if(cb){streams++;throw Error("unsupported SSE");}output=requests.length===2?"你点头。":clean;};
+  assert.equal((await run(legacy)).rawText,clean);assert.equal(streams,1);assert.equal(requests.length,3);
+  requests=[];reject=()=>{if(requests.length===2)throw Error("unsupported SSE");output="你点头。";};
+  await assert.rejects(run(legacy),engine.StoryTurnError);assert.equal(requests.length,2);
+  const stop=new AbortController(); requests=[];reject=undefined;
+  await assert.rejects(run({...opts,signal:stop.signal,onDiscardDraft:()=>stop.abort()}));assert.equal(requests.length,1);
   output="我在展厅门口等你。";
   const preview=await engine.previewStoryPromptPayload("one",history,opts);
   const reply=await run();
