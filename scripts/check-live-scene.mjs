@@ -65,3 +65,81 @@ assert(!env.contradictsLiveScene(post.input.unifiedRecentItems,'等忙完再出�
 assert(!env.contradictsLiveScene(post.input.unifiedRecentItems,'今晚打算去看电影。'));
 assert(!env.contradictsLiveScene([...post.input.unifiedRecentItems,{kind:'event',timestamp:new Date().toISOString(),sourceTag:'recent_chat',text:'已经送到了'}],'现在出门去看电影。'));
 console.log('PASS immediate action, changed plan and later activity');
+
+// Use the real storage, projection, chat ingestion and budget code. Only disk
+// writes and unrelated timeline sources are omitted from this fixture.
+const at = offset => new Date(Date.now() + offset).toISOString();
+const old = at(-172800000);
+const saved = {id:'reply',sessionId:'main',role:'assistant',rawContent:'我在东门等。',storySummary:'约在东门',createdAt:old};
+const chat = [{id:'new',role:'user',content:'改在北门见',createdAt:at(-1000)}];
+const hidden = new Set();
+Object.assign(env, {
+  _sessionsCache:[{id:'main',characterId:'a',contextExcludedTags:'hidden',foldTags:'extras'},
+    {id:'side',characterId:'a',branchId:'side',independentStory:true},
+    {id:'archive',characterId:'a',openingArchive:true},
+    {id:'off',characterId:'a',branchId:'off',inheritRecentMemory:false}],
+  _messagesCache:[{...saved,id:'player',role:'user',rawContent:'带蓝色雨伞',createdAt:at(-172801000)},saved,
+    ...['side','off','archive'].map(sessionId=>({...saved,id:sessionId,sessionId,storySummary:'保密分线'}))],
+  storyDb:{transaction:async (_mode,_table,fn)=>fn(),messages:{put:async()=>{},bulkDelete:async()=>{}}},
+  storyViews:new WeakMap(),generateId:()=> 'revision', updateStorySession:noop,
+  loadChatSessions:()=>[{id:'d',contactId:'a'},{id:'alt',contactId:'a',chatAccountId:'alt'}],
+  loadChatMessages:id=>id==='alt'?[{...chat[0],content:'另一个账号'}]:chat,
+  resolveChatAccountUserIdentity:noop,resolveUserIdentity:noop,formatChatTimestamp:noop,
+  formatPromptEventLabel:()=> '[私聊]',formatStoredPromptEventContent:x=>x,
+  stripStateAndInnerForPrompt:x=>x,hiddenMemoryKeys:()=>hidden,isMemoryEntryDeleted:e=>hidden.has(e.id),
+  loadManualShortMemories:empty,isNativeMemorySourceDeleted:()=>false,
+});
+const bridge=[
+  section('story-storage','export function storyReplyVersion','export type StoryProjectionEntry'),
+  section('story-storage','export function loadStoryMessages','export type CreateStorySessionOptions'),
+  section('story-storage','export function saveStoryReplyVersion','export function saveStoryIllustration'),
+  section('story-storage','export function editStoryMessage','export function replaceStoryMessages'),
+  section('story-storage','function compactProjectionText','/** Commit a facing'),
+  section('short-term-memory-records','export function mergeShortMemoryEntries','/** Exclude deleted'),
+  section('short-term-assembler','function* assembleNativeTimeline','// ── Moments posts'),
+  section('short-term-assembler','// ── Story projections','// ── Offline chat projections'),
+  'return mergeShortMemoryEntries(characterId, entries); }',
+  section('short-term-assembler','export async function loadNativeTimelineAsync','// Fixed order'),
+].join('\n');
+vm.runInNewContext(stripTypeScriptTypes(bridge,{mode:'transform'}),env);
+config.shortTermAllowedSources={};
+const recent=async (appId,chatAccountId=null)=>{
+  const opts={appId,chatAccountId,excludeChatSessionId:appId==='chat'?'d':undefined};
+  const timeline=await env.loadNativeTimelineAsync('a',opts);
+  return env.prepareShortTermContext('a',appId,{...opts,timeline,history}).unifiedRecentItems
+    .filter(x=>x.kind==='event').map(x=>x.text).join('\n');
+};
+assert.match(await recent('story'),/改在北门见/);
+assert.doesNotMatch(await recent('story'),/另一个账号/);
+assert.match(await recent('chat'),/约在东门/);
+assert.doesNotMatch(await recent('chat'),/保密分线/);
+env.saveStoryReplyVersion('reply',{rawContent:'<think>保密</think><hidden>保密</hidden><extras>保密</extras>'
+  +'我走到北门。*保密*<story-status>保密</story-status><story_theater>保密</story_theater><analysis>保密',
+  memoryChatAccountId:null});
+const revised=await recent('chat');
+assert.match(revised,/带蓝色雨伞.*我走到北门/);
+assert.doesNotMatch(revised,/东门|保密/);
+assert.doesNotMatch(await recent('chat','alt'),/北门/);
+assert.equal(env.loadStoryMessages('main').at(-1).createdAt,old);
+const [projection]=env.loadStoryProjectionEntries('a',{privateChatAccountId:null});
+assert.ok(projection.timestamp>chat[0].createdAt);
+assert.equal(projection.id,'story_projection_reply');
+assert.equal(env.loadStoryProjectionEntries('a').length,0);
+hidden.add(projection.id);
+assert.equal(await recent('chat'),'');
+hidden.clear();
+env.selectStoryReplyVersion('reply','reply');
+assert.match(await recent('chat'),/东门/);
+env.selectStoryReplyVersion('reply','revision');
+assert.doesNotMatch(await recent('chat'),/东门/);
+env.editStoryMessage('reply','我在西门。');
+assert.match(await recent('chat'),/西门/);
+env.editStoryMessage('reply','我沿着河堤走。'.repeat(150)+'我现在到西门了。');
+assert.match(await recent('chat'),/我现在到西门了/);
+assert.ok((await recent('chat')).length<500);
+chat.push({...chat[0],id:'r',content:'已撤回的约定',isRetracted:true});
+assert.doesNotMatch(await recent('story'),/已撤回/);
+config.shortTermAllowedSources={story:false,chat:false};
+assert.equal(await recent('chat'),'');
+assert.equal(await recent('story'),'');
+console.log('PASS live chat ↔ story, missing summary, retry, selection, edit, identity, exclusions and hidden memory');

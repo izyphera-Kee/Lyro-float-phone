@@ -596,6 +596,7 @@ function* assembleNativeTimeline(
 
     // ── Story projections ──
     const storyEntries = loadStoryProjectionEntries(characterId, {
+        privateChatAccountId: options?.appId === "chat" ? options.chatAccountId : undefined,
         afterTimestamp: options?.afterTimestamp,
         userName,
         charName,

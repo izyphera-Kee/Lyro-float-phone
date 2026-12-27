@@ -12,6 +12,7 @@ const adapter = load("lib/llm-provider-adapter.ts");
 const compat = load("lib/story-compat.ts");
 const globalSettings = { illustration: {enabled:true,interval:2,recoverMissing:true,skipNsfw:true} };
 const session = { id:"s",characterId:"one",ownerType:"single" };
+let liveChat = "约好九点看展";
 let current, saved = [], plans = 0, images = 0, requests = [], timeline = [], reject, planReply;
 const version = m => ({...m,id:m.activeReplyVersionId ?? m.id});
 mock("lib/story-storage.ts", {
@@ -32,9 +33,9 @@ mock("lib/memory-storage.ts",{loadMemoryConfig:()=>({})});
 mock("lib/memory-service.ts",{retrieveMemoriesForPrompt:async()=>null,retrieveCoreMemoriesForPrompt:async()=>null});
 mock("lib/calendar-storage.ts",{buildCalendarScheduleMarker:()=>"",getCurrentCalendarScheduleForPrompt:()=>""});
 mock("lib/short-term-assembler.ts",{
-  loadNativeTimelineAsync:async id=>{timeline.push(id);return [];},
-  prepareShortTermContext:(id,app,{history})=>({recentBlocks:[],truncatedHistory:history,wbActivationContext:"",
-    unifiedRecentItems:[{kind:"event",sourceTag:"recent_chat",text:id+"约好九点看展"}]}),
+  loadNativeTimelineAsync:async id=>{timeline.push(id);return [id+liveChat];},
+  prepareShortTermContext:(id,app,{history,timeline})=>({recentBlocks:[],truncatedHistory:history,wbActivationContext:"",
+    unifiedRecentItems:[{kind:"event",sourceTag:"recent_chat",text:timeline[0]}]}),
 });
 mock("lib/llm-prompt-assembler.ts",{assemblePromptPayload:({history,unifiedRecentItems})=>[...unifiedRecentItems.map(m=>({role:"system",content:m.text})),...history],applyAllOutputRegex:t=>t});
 mock("lib/macro-engine.ts",{MacroEngine:class {}});
@@ -133,6 +134,19 @@ async function main(){
     assert.match(JSON.stringify(requests[1].messages),/本轮纠正/);
     assert.ok(!JSON.stringify(requests[1].messages).includes(JSON.stringify(bad).slice(1,-1)));
   }
+  // A message arriving while the first draft is in flight must reach the
+  // automatic rewrite. No draft, extra request or outdated chat is replayed.
+  requests=[];
+  reject=()=>{output=requests.length===1?"你摇摇头。":clean;};
+  await run({...opts,settings:{...opts.settings,floatingPhoneInContext:true},
+    floatingChatContext:()=>"最近的约定是"+liveChat,
+    onDiscardDraft:()=>{liveChat="改到十点在北门见";}});
+  assert.equal(requests.length,2);
+  assert.match(JSON.stringify(requests[0].messages),/九点看展/);
+  assert.match(JSON.stringify(requests[1].messages),/one改到十点在北门见/);
+  assert.match(JSON.stringify(requests[1].messages),/最近的约定是改到十点在北门见/);
+  assert.doesNotMatch(JSON.stringify(requests[1].messages),/九点看展|你摇摇头/);
+  liveChat="约好九点看展";
   requests=[];reject=api=>{
     if(api.id==="a")throw new ChatEngineError("busy",429);
     output=requests.length===2?"你摇摇头。":clean;

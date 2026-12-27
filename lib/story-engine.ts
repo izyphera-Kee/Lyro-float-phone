@@ -71,7 +71,7 @@ export type StoryGenerationOptions = {
   settings?: StoryCharacterSettings;
   globalSettings?: StoryGlobalSettings;
   round?: number;
-  floatingChatContext?: string;
+  floatingChatContext?: string | (() => string);
   /** 多人剧情角色列表；第一个角色仍作为 API、预设和语音绑定的主角色。 */
   participantIds?: string[];
   storyOwnerType?: "single" | "group";
@@ -137,6 +137,7 @@ export type StoryGenerationResult = {
   rawText: string;
   renderedText: string;
   storySummary: string;
+  memoryChatAccountId: string | null;
   regexSignature: string;
   parserVersion: number;
   illustration?: StoryIllustration;
@@ -290,26 +291,19 @@ export async function generateStoryCompletion(
   const effectiveFoldTags = options?.sessionFoldTags?.trim() || DEFAULT_STORY_FOLD_TAGS;
   const effectiveContextExcludedTags = options?.sessionContextExcludedTags?.trim() || DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS;
   const cast = storyCast(characterId, history, options);
-  const llmMessages = await buildStoryPromptMessages(
-    characterId,
-    history,
-    preset,
-    regexes,
-    worldBooks,
-    effectiveContextExcludedTags,
-    cast,
-    options?.settings,
-    options?.globalSettings,
-    options?.floatingChatContext,
-    options?.storyMemory,
-    options?.retryInstruction,
-    options?.signal,
-  );
-  throwIfAborted(options?.signal);
+  const scope = loadChatScope();
   const illustrationSettings = storyIllustrationSettingsForRound(options?.globalSettings?.illustration, options?.round);
-  if (illustrationSettings) {
-    llmMessages.push(...illustrationRules(illustrationSettings, characterId, cast.ids));
-  }
+  const prepareMessages = async () => {
+    const messages = await buildStoryPromptMessages(
+      characterId, history, preset, regexes, worldBooks, effectiveContextExcludedTags, cast,
+      options?.settings, options?.globalSettings, options?.floatingChatContext,
+      options?.storyMemory, options?.retryInstruction, options?.signal,
+    );
+    throwIfAborted(options?.signal);
+    if (illustrationSettings) messages.push(...illustrationRules(illustrationSettings, characterId, cast.ids));
+    return messages;
+  };
+  const llmMessages = await prepareMessages();
 
   const sourceSession = cast.session;
   const userIdentity = sourceSession?.facingIdentity !== undefined ? sourceSession.facingIdentity : resolveUserIdentity(characterId, "story");
@@ -332,10 +326,21 @@ export async function generateStoryCompletion(
   };
   let used = apiConfig;
   let plainRoute: ApiConfig | undefined;
-  // One correction per turn, with the same prompt snapshot and the route
-  // that supplied the rejected draft. Do not feed that draft into history.
+  // Keep the route and saved story turns, but refresh permitted live chat
+  // before the one correction. The rejected draft never enters history.
   const attempt = async (correction?: string): Promise<StoryGenerationResult> => {
-    const messages = correction ? [...llmMessages, rule(correction)] : llmMessages;
+    let messages = llmMessages;
+    if (correction) {
+      const independent = options?.storyMemory?.independent ?? sourceSession?.independentStory;
+      if (!independent) {
+        const active = loadChatScope();
+        if (active.chatAccountId !== scope.chatAccountId || active.worldId !== scope.worldId || active.userIdentityId !== scope.userIdentityId) {
+          throw new StoryTurnError("聊天身份已切换，已停止本轮重写。");
+        }
+        messages = await prepareMessages();
+      }
+      messages = [...messages, rule(correction)];
+    }
     let sent = messages;
     let rawOutput = "";
     for (const route of correction ? [used] : routes) {
@@ -421,6 +426,7 @@ export async function generateStoryCompletion(
       rawText: parsed.rawText,
       renderedText: parsed.renderedText,
       storySummary: parsed.summaryText,
+      memoryChatAccountId: scope.chatAccountId ?? null,
       regexSignature,
       parserVersion: STORY_PARSER_VERSION,
       illustration: illustrationSettings ? readStoryIllustration(rawOutput, illustrationSettings, characterId, cast.ids, cast.group ? "group" : "single") : undefined,
@@ -443,7 +449,7 @@ async function buildStoryPromptMessages(
   cast: ReturnType<typeof storyCast>,
   settings?: StoryCharacterSettings,
   globalSettings?: StoryGlobalSettings,
-  floatingChatContext?: string,
+  floatingChatContext?: StoryGenerationOptions["floatingChatContext"],
   storyMemory?: StoryGenerationOptions["storyMemory"],
   retryInstruction?: string,
   signal?: AbortSignal,
@@ -522,7 +528,7 @@ async function buildStoryPromptMessages(
   if (independent && openingSnapshot) messages.push({ role: "system", content: "本次是独立剧情。开场参考记忆仅来自创建时保存的最近记忆，不代表本次剧情会写入角色记忆；之后的独立剧情只在本会话内延续，不补入新的外部经历。" });
   // Keep the newest plot state even when older full prose no longer fits the
   // transport budget. Never rewrite or delete the saved story messages.
-  const latestSummary = [...history].reverse().find(message => message.role === "assistant" && message.storySummary?.trim())?.storySummary;
+  const latestSummary = [...history].reverse().find(message => message.role === "assistant")?.storySummary;
   if (latestSummary?.trim()) messages.push({ role: "system", content: `# 最近剧情状态\n这是本线最近保存的摘要。后续聊天、剧情动作和用户新输入优先，已完成的约定不要重复演一遍。\n${latestSummary.trim()}` });
   const shownImage = history.at(-1);
   if (shownImage?.role === "user" && shownImage.imageRef) {
@@ -598,8 +604,11 @@ async function buildStoryPromptMessages(
     }
   }
   if (settingsPrompt) messages.push(rule(settingsPrompt));
-  if (!independent && settings?.floatingPhoneInContext && floatingChatContext?.trim()) {
-    messages.push({ role: "system", content: `# 悬浮小手机最近线上聊天\n以下记录用于衔接线上与线下剧情，不要逐字复述：\n${floatingChatContext.trim()}` });
+  if (!independent && settings?.floatingPhoneInContext && floatingChatContext) {
+    const liveChat = typeof floatingChatContext === "function" ? floatingChatContext() : floatingChatContext;
+    if (liveChat.trim()) {
+      messages.push({ role: "system", content: `# 悬浮小手机最近线上聊天\n以下记录用于衔接线上与线下剧情，不要逐字复述：\n${liveChat.trim()}` });
+    }
   }
   // A retried automatic opening can have no persisted user turn. Supply an
   // instruction only on the wire, never as a player utterance or memory.
