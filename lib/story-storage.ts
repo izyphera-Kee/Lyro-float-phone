@@ -543,6 +543,9 @@ export type StoryMessage = {
   activeReplyVersionId?: string;
   replyVersions?: StoryReplyVersion[];
   storySummary?: string;
+  /** Keep narrative order stable when a new version becomes current. */
+  memoryUpdatedAt?: string;
+  memoryChatAccountId?: string | null;
   regexSignature?: string;
   parserVersion?: number;
   createdAt: string;
@@ -563,12 +566,12 @@ export type StoryIllustration = ({ state: "ready"; mediaRef: string } | { state:
   missingPlan?: boolean;
   details?: StoryIllustrationDetails;
 };
-export type StoryReplyContent = Pick<StoryMessage, "rawContent" | "renderedContent" | "storySummary" | "regexSignature" | "parserVersion" | "illustration">;
+export type StoryReplyContent = Pick<StoryMessage, "rawContent" | "renderedContent" | "storySummary" | "memoryChatAccountId" | "regexSignature" | "parserVersion" | "illustration">;
 export type StoryReplyVersion = StoryReplyContent & { id: string };
 
 export function storyReplyVersion(message: StoryMessage): StoryReplyVersion {
-  const { rawContent, renderedContent, storySummary, regexSignature, parserVersion, illustration } = message;
-  return { id: message.activeReplyVersionId ?? message.id, rawContent, renderedContent, storySummary, regexSignature, parserVersion, illustration };
+  const { rawContent, renderedContent, storySummary, memoryChatAccountId, regexSignature, parserVersion, illustration } = message;
+  return { id: message.activeReplyVersionId ?? message.id, rawContent, renderedContent, storySummary, memoryChatAccountId, regexSignature, parserVersion, illustration };
 }
 
 export type StoryProjectionEntry = {
@@ -1191,6 +1194,8 @@ export function saveStoryReplyVersion(messageId: string, content: StoryReplyCont
   const { id, ...initial } = storyReplyVersion(current);
   const versionId = generateId("story_reply");
   const next = { ...current, ...content, illustration: content.illustration, activeReplyVersionId: versionId,
+    storySummary: content.storySummary, memoryChatAccountId: content.memoryChatAccountId,
+    memoryUpdatedAt: new Date().toISOString(),
     replyVersions: [...(current.replyVersions ?? [{ id, ...initial }]), { id: versionId, ...content }] };
   const messages = loadStoryMessages(current.sessionId);
   const tail = new Set(messages.slice(messages.findIndex(message => message.id === current.id) + 1).map(message => message.id));
@@ -1209,7 +1214,10 @@ export function selectStoryReplyVersion(messageId: string, versionId: string) {
   const version = current?.replyVersions?.find(item => item.id === versionId);
   if (!current || !version) return;
   const { id, ...content } = version;
-  const next = { ...current, ...content, activeReplyVersionId: id };
+  if (current.activeReplyVersionId === id) return current;
+  const next = { ...current, ...content, activeReplyVersionId: id,
+    storySummary: content.storySummary, memoryChatAccountId: content.memoryChatAccountId,
+    memoryUpdatedAt: new Date().toISOString() };
   storyViews.delete(_messagesCache);
   _messagesCache[index] = next;
   storyDb.messages.put(next).catch(() => undefined);
@@ -1275,6 +1283,8 @@ export function editStoryMessage(messageId: string, newRawContent: string): void
     const changed = {
         ...previous,
         rawContent: newRawContent,
+        storySummary: undefined,
+        memoryUpdatedAt: new Date().toISOString(),
         renderedContent: undefined,
         regexSignature: undefined,
         parserVersion: undefined,
@@ -1313,16 +1323,30 @@ function stripStoryScanExcludedContent(text: string, excludedTags?: string): str
     .replace(new RegExp(`<(${names})(?:\\s[^>]*)?>[\\s\\S]*$`, "gi"), "");
 }
 
+// Only private chat gets a bounded excerpt when the model omitted its summary.
+// Never promote the excerpt to long-term memory or to public/social prompts.
+function storyChatExcerpt(message: StoryMessage, session: StorySession, limit: number) {
+  const tags = ["reasoning", "summary", "story_status", "story-status", "story_theater", "story-theater",
+    "story_illustration", "story-illustration", "script", "style", "inner", "state",
+    session.foldTags, session.contextExcludedTags].filter(Boolean).join(",");
+  const visible = stripStoryScanExcludedContent(message.rawContent, tags)
+    .replace(/\[(内心|状态栏)\][\s\S]*?(?:\[\/\1\]|$)/g, "")
+    .replace(/(?<!\*)\*(?!\*)[^*]*\*(?!\*)/g, "");
+  const text = compactProjectionText(visible, Number.MAX_SAFE_INTEGER);
+  return text.length <= limit ? text : "…" + text.slice(1 - limit);
+}
+
 export function loadStoryProjectionEntries(
   characterId: string,
-  options?: { afterTimestamp?: string; userName?: string; charName?: string; includeUnmemorized?: boolean }
+  options?: { afterTimestamp?: string; userName?: string; charName?: string; includeUnmemorized?: boolean; privateChatAccountId?: string | null }
 ): StoryProjectionEntry[] {
   const sessions = _sessionsCache.filter((item) => {
     const participants = item.participantIds?.length ? item.participantIds : [item.characterId];
     if (!participants.includes(characterId)) return false;
     if (options?.includeUnmemorized) return true;
-    if ((item.branchId || "main") === "main") return true;
+    if (item.openingArchive) return false;
     if (item.independentStory) return Boolean(item.includedInMemoryAt);
+    if ((item.branchId || "main") === "main") return true;
     return item.inheritRecentMemory === true || Boolean(item.includedInMemoryAt);
   });
   if (!sessions.length) return [];
@@ -1336,30 +1360,57 @@ export function loadStoryProjectionEntries(
   const legacyWatermarks = new Map(sessions.filter(session => (session.branchId || "main") !== "main").map(session => [session.id,
     session.legacyMergedBefore || (!copiedSessions.has(session.id) ? session.mergedIntoMainAt : undefined)]));
   const projections: StoryProjectionEntry[] = [];
+  const privateChat = options?.privateChatAccountId !== undefined && !options.includeUnmemorized;
+  const previous = new Map<string, StoryMessage>();
+  const recent = new Map<StoryMessage, number>();
+  if (privateChat) {
+    const counts = new Map<string, number>();
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i];
+      if (message.role !== "assistant") continue;
+      const count = counts.get(message.sessionId) ?? 0;
+      if (count >= 3) continue;
+      recent.set(message, count);
+      counts.set(message.sessionId, count + 1);
+    }
+  }
 
   for (let i = 0; i < messages.length; i++) {
     const current = messages[i];
+    const before = previous.get(current.sessionId);
+    if (privateChat) previous.set(current.sessionId, current);
     if (current.role !== "assistant") continue;
+    if (privateChat && current.memoryChatAccountId !== undefined && current.memoryChatAccountId !== options?.privateChatAccountId) continue;
     if (copiedOrigins.has(JSON.stringify([current.sessionId, current.id]))) continue;
     const legacyBefore = legacyWatermarks.get(current.sessionId);
     if (legacyBefore && current.createdAt <= legacyBefore) continue;
     if (options?.afterTimestamp && current.createdAt <= options.afterTimestamp) continue;
 
-    if (!current.storySummary && !options?.includeUnmemorized) continue;
-    const sourceText = current.storySummary || current.rawContent;
-    const summaryText = compactProjectionText(options?.includeUnmemorized ? stripStoryScanExcludedContent(sourceText, sessionById.get(current.sessionId)?.contextExcludedTags) : sourceText, options?.includeUnmemorized ? 100000 : 500);
+    const session = sessionById.get(current.sessionId)!;
+    let summaryText = options?.includeUnmemorized
+      ? compactProjectionText(stripStoryScanExcludedContent(current.storySummary || current.rawContent, session.contextExcludedTags), 100000)
+      : compactProjectionText(current.storySummary || "", 500);
+    if (!summaryText && recent.has(current) && (current.memoryChatAccountId ?? null) === options?.privateChatAccountId) {
+      const body = storyChatExcerpt(current, session, 340);
+      if (!body) continue;
+      const player = before?.role === "user" && (!options?.afterTimestamp || before.createdAt > options.afterTimestamp)
+        ? storyChatExcerpt(before, session, 120) : "";
+      summaryText = (player ? "玩家输入「" + player + "」 " : "") + "剧情正文节选「" + body + "」";
+    }
     if (!summaryText) continue;
 
-    const ts = formatChatTimestamp(current.createdAt);
+    // Editing a historical chapter must not advance it past later chapters.
+    const timestamp = recent.get(current) === 0 && current.memoryUpdatedAt ? current.memoryUpdatedAt : current.createdAt;
+    const ts = formatChatTimestamp(timestamp);
     projections.push({
       id: `story_projection_${current.id}`,
-      timestamp: current.createdAt,
+      timestamp,
       content: `[事件 ${ts}] ${options?.includeUnmemorized ? `【${sessionLabels.get(current.sessionId) || "剧情"}】` : ""}${summaryText}`,
       ...(options?.includeUnmemorized ? { sourceLabel: sessionLabels.get(current.sessionId) } : {}),
     });
   }
 
-  return projections;
+  return privateChat ? projections.sort((a, b) => a.timestamp.localeCompare(b.timestamp)) : projections;
 }
 
 /** Commit a facing continuation and all its messages together before navigating. */

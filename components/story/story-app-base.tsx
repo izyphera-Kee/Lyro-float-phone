@@ -64,7 +64,10 @@ import { StoryPaginationManager } from "@/components/story/story-pagination-mana
 import { StorySettingsPage, STORY_DEFAULT_STATUS_RENDER, STORY_DEFAULT_THEATER_RENDER } from "@/components/story/story-settings-page";
 import { loadCharacters } from "@/lib/character-storage";
 import { maybeRunSummarization } from "@/lib/memory-summarizer";
-import { incrementEventCounter } from "@/lib/memory-storage";
+import { incrementEventCounter, loadMemoryConfig } from "@/lib/memory-storage";
+import { applyShortMemoryToChatHistory } from "@/lib/short-term-memory-records";
+import { CHAT_SCOPE_UPDATED_EVENT, loadChatScope } from "@/lib/chat-scope-storage";
+import { stripStateAndInnerForPrompt } from "@/lib/prompt-sanitizer";
 import { loadBindingConfig, loadPresets, resolveBinding, resolveUserIdentity } from "@/lib/settings-storage";
 import {
   generateStoryCompletion,
@@ -328,7 +331,7 @@ function buildFloatingStoryChatContext(messages: StoryMessage[], excludedTags: s
   if (!recentLines.length) return "";
 
   const latestSummary = [...messages].reverse()
-    .find((message) => message.role === "assistant" && message.storySummary?.trim())
+    .find((message) => message.role === "assistant")
     ?.storySummary?.trim();
   const summary = latestSummary
     ? plainFloatingStoryContextText(latestSummary, excludedTags).slice(0, 1400)
@@ -900,9 +903,16 @@ export function StoryApp({ onClose }: StoryAppProps) {
       || loadPresets().find((item) => item.builtIn)
       || null;
   }, [activeCharacterId]);
+  const [chatAccountId, setChatAccountId] = useState(() => loadChatScope().chatAccountId);
+  useEffect(() => {
+    const refresh = () => setChatAccountId(loadChatScope().chatAccountId);
+    refresh();
+    window.addEventListener(CHAT_SCOPE_UPDATED_EVENT, refresh);
+    return () => window.removeEventListener(CHAT_SCOPE_UPDATED_EVENT, refresh);
+  }, [ready]);
   const floatingGroupChatCandidates = useMemo(() => activeGroup && !independentFloatingShell
-    ? loadChatSessions().filter((item) => item.isGroup)
-    : [], [activeGroup, floatingChatVersion, independentFloatingShell]);
+    ? loadChatSessions().filter((item) => item.isGroup && (item.chatAccountId ?? null) === chatAccountId)
+    : [], [activeGroup, floatingChatVersion, independentFloatingShell, chatAccountId]);
   const floatingChatSession = useMemo(() => {
     if (!activeCharacterId || independentFloatingShell) return null;
     if (activeGroup) {
@@ -910,16 +920,29 @@ export function StoryApp({ onClose }: StoryAppProps) {
       if (selected) return selected;
       return floatingGroupChatCandidates.find((item) => activeGroup.characterIds.every((id) => item.participantIds?.includes(id))) || floatingGroupChatCandidates[0] || null;
     }
-    return loadChatSessions().find((item) => item.contactId === activeCharacterId && !item.isGroup) || null;
-  }, [activeCharacterId, activeGroup, floatingChatVersion, floatingGroupChatCandidates, floatingGroupSessionId, independentFloatingShell]);
+    return loadChatSessions().find((item) => item.contactId === activeCharacterId && !item.isGroup && (item.chatAccountId ?? null) === chatAccountId) || null;
+  }, [activeCharacterId, activeGroup, floatingChatVersion, floatingGroupChatCandidates, floatingGroupSessionId, independentFloatingShell, chatAccountId]);
   const floatingChatMessages = useMemo(() => floatingChatSession
     ? loadChatMessages(floatingChatSession.id).filter((item) => item.role === "user" || item.role === "assistant").slice(-30)
     : [], [floatingChatSession, floatingChatVersion]);
-  const floatingChatContext = useMemo(() => floatingChatMessages.map((message) => {
-    const name = message.role === "user" ? (userIdentity?.name || "用户") : (currentCharacter?.name || "角色");
-    const text = message.content.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-    return `${new Date(message.createdAt).toLocaleString()} ${name}：${text}`;
-  }).join("\n"), [currentCharacter?.name, floatingChatMessages, userIdentity?.name]);
+  // Resolve again for each request, including a correction after a slow first draft.
+  function floatingChatContext() {
+    if (independentFloatingShell || !activeCharacterId || loadChatScope().chatAccountId !== chatAccountId) return "";
+    const session = activeGroup ? floatingChatSession : loadChatSessions().find(item =>
+      !item.isGroup && item.contactId === activeCharacterId && (item.chatAccountId ?? null) === chatAccountId);
+    if (!session || (session.chatAccountId ?? null) !== chatAccountId) return "";
+    const source = session.isGroup ? "group_chat" : "chat";
+    if (loadMemoryConfig().shortTermAllowedSources?.[source] === false) return "";
+    const after = currentSession?.inheritRecentMemory === false ? currentSession.createdAt : undefined;
+    const rows = applyShortMemoryToChatHistory(activeCharacterId, loadChatMessages(session.id), source);
+    return rows.filter(row => (row.role === "user" || row.role === "assistant")
+      && !row.isRetracted && !["failed", "rejected", "sending"].includes(row.status)
+      && (!after || row.createdAt > after)).slice(-30).map(message => {
+      const name = message.senderName || (message.role === "user" ? (userIdentity?.name || "用户") : (currentCharacter?.name || "角色"));
+      const text = stripStateAndInnerForPrompt(message.content).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+      return text ? new Date(message.createdAt).toLocaleString() + " " + name + "：" + text : "";
+    }).filter(Boolean).join("\n");
+  }
   const floatingGiftCandidates = useMemo(
     () => loadDeliveredShoppingGifts({ includeSent: independentFloatingShell }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -991,7 +1014,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     if (floatingGroupSessionId && floatingGroupChatCandidates.some((item) => item.id === floatingGroupSessionId)) return;
     const matching = floatingGroupChatCandidates.find((item) => activeGroup.characterIds.every((id) => item.participantIds?.includes(id)));
     setFloatingGroupSessionId(matching?.id || floatingGroupChatCandidates[0]?.id || "");
-  }, [activeGroup?.id, floatingGroupChatCandidates, floatingGroupSessionId, independentFloatingShell]);
+  }, [activeGroup?.id, floatingGroupChatCandidates, floatingGroupSessionId, independentFloatingShell, chatAccountId]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -1882,7 +1905,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
         role: "assistant",
         rawContent: result.rawText,
         renderedContent: result.renderedText,
-        storySummary: result.storySummary,
+        storySummary: result.storySummary, memoryChatAccountId: result.memoryChatAccountId,
         regexSignature: result.regexSignature,
         parserVersion: result.parserVersion,
         illustration: result.illustration,
@@ -1988,7 +2011,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
         role: "assistant",
         rawContent: result.rawText,
         renderedContent: result.renderedText,
-        storySummary: result.storySummary,
+        storySummary: result.storySummary, memoryChatAccountId: result.memoryChatAccountId,
         regexSignature: result.regexSignature,
         parserVersion: result.parserVersion,
         illustration: result.illustration,
@@ -2462,7 +2485,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       if (!isCurrentGeneration()) return;
       const content = {
         rawContent: result.rawText, renderedContent: result.renderedText,
-        storySummary: result.storySummary, regexSignature: result.regexSignature, parserVersion: result.parserVersion, illustration: result.illustration,
+        storySummary: result.storySummary, memoryChatAccountId: result.memoryChatAccountId, regexSignature: result.regexSignature, parserVersion: result.parserVersion, illustration: result.illustration,
       };
       let assistantMessage: StoryMessage | undefined;
       if (firstDiscardedMessage?.role === "assistant") {
