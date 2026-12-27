@@ -8,10 +8,12 @@ import { MediaPreviewOverlay } from "@/components/chat/media-preview-overlay";
 import { ShownImage } from "@/components/ui/shown-image";
 import { generatedImageFilename } from "@/lib/image-generation-service";
 import { loadMediaBlob } from "@/lib/media-cache-storage";
-import { resolveStoryIllustrationReferences } from "@/lib/story-illustration";
+import { resolveStoryIllustrationReferences, storyIllustrationDraft, usableStoryDescription } from "@/lib/story-illustration";
 import { loadStoryGlobalSettings, type StoryIllustration, type StoryIllustrationDetails } from "@/lib/story-storage";
 
-export function StoryIllustrationView({ leadId, illustration, pending, onRegenerate, selecting, isGroup, participantIds = [], sourceId, identityId }: {
+export function StoryIllustrationView({ leadId, illustration, pending, onRegenerate, selecting, isGroup, participantIds = [], sourceId, identityId, sceneText, excludedTags }: {
+  sceneText: string;
+  excludedTags: string;
   isGroup: boolean;
   participantIds?: string[];
   sourceId?: string;
@@ -43,6 +45,7 @@ export function StoryIllustrationView({ leadId, illustration, pending, onRegener
   }, [previewRef]);
 
   const original = illustration?.details;
+  const savedDescription = usableStoryDescription(original?.description) ? original?.description.trim() : "";
   const focusId = original?.characterId ?? leadId;
   const references = draft ? resolveStoryIllustrationReferences(leadId, draft.characterId) : undefined;
 
@@ -62,7 +65,8 @@ export function StoryIllustrationView({ leadId, illustration, pending, onRegener
       characterId: focusId,
       referenceMode,
       participantIds: [leadId,...participantIds], depictedCharacterIds: original?.depictedCharacterIds, userVisible: original?.userVisible,
-      description: original?.description ?? "",
+      description: savedDescription || storyIllustrationDraft(sceneText,
+        loadCharacters().find(c => c.id === focusId)?.name || "当前角色", isGroup, excludedTags),
       useCharacterReference: isGroup ? referenceMode === "depicted" : hasCharacterReference && characterInFrame,
       useUserReference: (!isGroup || referenceMode === "depicted") && hasUserReference
         && (original?.useUserReference ?? (settings?.includeUserReference === true && original?.userVisible === true)),
@@ -92,7 +96,7 @@ export function StoryIllustrationView({ leadId, illustration, pending, onRegener
       <ShownImage mediaRef={mediaRef} alt="本轮剧情插图" />
     </button> : pending ? <div className="story-illustration-pending" role="status">画面生成中…</div> : illustration?.state === "failed" ?
       <div className="story-illustration-failure">
-        <span>{original ? "剧情图未生成" : illustration.missingPlan ? "本轮缺少画面描述" : "配图信息不完整"}</span>
+        <span>{savedDescription ? "剧情图未生成" : "本轮缺少完整画面描述"}</span>
         {!selecting && <button type="button" onPointerDown={event => event.stopPropagation()} onClick={openEditor}>重试图片</button>}
       </div> : null}
     {mediaRef && !selecting && <ImageFavoriteButton category="story" sourceId={`${sourceId ?? mediaRef}:${mediaRef}`} mediaUrl={mediaRef} title="剧情插图" description={original?.description} participantIds={[...new Set([leadId,...participantIds])]} chatAccountId={null} userIdentityId={identityId} />}
@@ -120,6 +124,9 @@ export function StoryIllustrationView({ leadId, illustration, pending, onRegener
       onConfirm={() => void regenerate()}
       onCancel={() => { if (!pending) setDraft(undefined); }}
     >
+      {!savedDescription && <p className="chat-generated-image-prompt-empty-hint">
+        {draft.description.trim() ? "本轮缺少完整描述，已从正文提取草稿。确认画面后再生成。" : "请填写画面描述。"}
+      </p>}
       {isGroup ? <>
         <StoryImageReferenceChoice value={draft.referenceMode} disabled={pending}
           onChange={referenceMode => setDraft({ ...draft, referenceMode })}/>
