@@ -45,6 +45,7 @@ import { getMixSession, MIX_SESSION_DELETED_EVENT } from "@/lib/mixology/storage
 import InterviewMagazineApp from "@/components/interview/interview-magazine-app";
 import { CoCreateApp } from "@/components/cocreate/cocreate-app";
 import { AppMarketApp } from "@/components/app-market/app-market-app";
+import { takeResumeWindow } from "@/lib/custom-app-resume";
 import { CustomAppRunner } from "@/components/app-market/custom-app-runner";
 import { CustomAppForegroundBoundary } from "@/components/app-market/custom-app-failure";
 import { hydrateKvDb, kvGet, kvSet, kvRemove, kvKeysWithPrefix } from "@/lib/kv-db";
@@ -1700,6 +1701,66 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
       setCustomAppBackgroundToolRuns([]);
     };
   }, []);
+
+  // Explicit subscriptions only. A reload, a visibility event and pageshow may fire together.
+  useEffect(() => {
+    const subscriptions = customApps.flatMap(app => {
+      if (!Array.isArray(app.permissions) || !app.permissions.includes("chat.read.background" as never)) return [];
+      const subscription = customAppEventSubscriptions(app).find(item =>
+        item.background === true && item.event === "app.resumed"
+      );
+      return subscription ? [{ app, subscription }] : [];
+    });
+    if (!subscriptions.length) return;
+    let visible = !document.hidden;
+    const mark = (returning: boolean) => {
+      const now = Date.now();
+      const nextRuns: CustomAppBackgroundEventRun[] = [];
+      for (const { app, subscription } of subscriptions) {
+        let payload;
+        try {
+          payload = takeResumeWindow(window.localStorage, app.id, now, returning);
+        } catch {
+          continue;
+        }
+        if (!payload || activeApp === toCustomAppIconId(app.id)) continue;
+        const id = `resume_${now}_${++backgroundRunSeqRef.current}_${app.id}`;
+        const entry = typeof subscription.entry === "string" ? subscription.entry : undefined;
+        const eventName = "app.resumed";
+        nextRuns.push({
+          id, app, eventName, payload,
+          timeoutMs: customAppBackgroundTimeoutMs(subscription.timeoutMs),
+          launchContext: {
+            source: "background_event", background: true, eventName, entry,
+            runId: id, origin: "custom_app_background", ...payload,
+          },
+        });
+      }
+      if (nextRuns.length) setCustomAppBackgroundRuns(prev => [...prev, ...nextRuns].slice(-12));
+    };
+    const hide = () => {
+      if (visible) mark(false);
+      visible = false;
+    };
+    const update = () => {
+      if (document.hidden) return hide();
+      visible = true;
+      mark(true);
+    };
+    if (visible) mark(true);
+    const heartbeat = window.setInterval(() => {
+      if (visible && !document.hidden) mark(false);
+    }, 30000);
+    document.addEventListener("visibilitychange", update);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", update);
+    return () => {
+      window.clearInterval(heartbeat);
+      document.removeEventListener("visibilitychange", update);
+      window.removeEventListener("pagehide", hide);
+      window.removeEventListener("pageshow", update);
+    };
+  }, [activeApp, customApps]);
 
   useEffect(() => {
     const handleCustomAppBackgroundChatEvent = (event: Event) => {
