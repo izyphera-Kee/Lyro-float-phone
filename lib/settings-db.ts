@@ -219,3 +219,23 @@ export function writeRegexesCache(regexes: RegexConfig[]): void {
 export function watchCommittedBooks(onBooks: (rows: WorldBookConfig[]) => void, onError: () => void) {
     return liveQuery(() => settingsDb.worldBooks.toArray()).subscribe({next: onBooks, error: onError});
 }
+
+// Recheck committed rows inside the write transaction. Only replace edited books.
+export async function acceptBookEdits(before: WorldBookConfig[], after: WorldBookConfig[], active: () => boolean) {
+    const expected = new Map(before.map(b => [b.id, JSON.stringify(b)]));
+    const patches = new Map(after.map(b => [b.id, b]));
+    const matches = (books: WorldBookConfig[]) => {
+        const index = new Map(books.map(b => [b.id, b]));
+        return after.every(b => index.has(b.id) && expected.get(b.id) === JSON.stringify(index.get(b.id)));
+    };
+    await settingsDb.transaction("rw", settingsDb.worldBooks, async () => {
+        const rows = await settingsDb.worldBooks.bulkGet(after.map(b => b.id));
+        if (!active() || !_hydrated || !_worldBooks || !matches(_worldBooks) ||
+            !matches(rows.filter((b): b is WorldBookConfig => !!b))) throw Error("collision");
+        await settingsDb.worldBooks.bulkPut(after);
+    });
+    if (active() && _worldBooks && matches(_worldBooks)) {
+        _worldBooks = _worldBooks.map(b => patches.get(b.id) ?? b);
+        window.dispatchEvent(new Event("float-worldbooks-refreshed"));
+    }
+}
