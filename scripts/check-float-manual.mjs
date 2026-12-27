@@ -13,7 +13,7 @@ const idle=(await read("float-idle.mjs")).replace(/^import .*$/gm,"");
 const component=await read("../components/float-auto.tsx");
 const manual=stripTypeScriptTypes(component.slice(component.indexOf("function note("),component.indexOf("// Debounce")));
 const blobs=new Map();
-let version=0,requests=0,fault="",removed=0;
+let version=0,requests=0,fault="",removed=0,partWrites=0;
 const expected=await db.hash(await db.hash("float/link/auth/1/"+"a".repeat(64)));
 const store={
   getWithMetadata:async key=>blobs.get(key),
@@ -30,6 +30,7 @@ async function server(url,options){
   assert.equal(url,"/.netlify/functions/float-link");
   const {op,part}=JSON.parse(options.body);
   requests++;
+  if(op==="write" && part!=="head")partWrites++;
   const commit=op==="write" && part==="head";
   if(commit && fault==="reject"){fault="";return new Response(null,{status:409});}
   const response=await relay(new Request("https://handoff.invalid"+url,options),expected,()=>store);
@@ -37,6 +38,12 @@ async function server(url,options){
   return response;
 }
 function phone(device){
+  let during,listener,skip=false;
+  const Dexie={on:(name,fn)=>{
+    assert.equal(name,"storagemutated");
+    if(fn)listener=fn;
+    return {unsubscribe:f=>{assert.equal(listener,f);listener=null;}};
+  }};
   const values=new Map();
   const storage={getItem:k=>values.get(k)??null,setItem:(k,v)=>values.set(k,String(v)),removeItem:k=>values.delete(k)};
   const session=new Map();
@@ -62,10 +69,20 @@ function phone(device){
     }
     const window={Worker,setTimeout,addEventListener:(k,f)=>events[k]=f,confirm:()=>true};
     const navigator={locks:{request:(key,opts,fn)=>fn({name:key})}};
-    const context=vm.createContext({...db,document,window,navigator,crypto,localStorage:storage,sessionStorage,Worker,clearTimeout,location:{replace:path=>url=path},
+    const context=vm.createContext({...db,Dexie,document,window,navigator,crypto,localStorage:storage,sessionStorage,Worker,clearTimeout,location:{replace:path=>url=path},
       TextDecoder,ReadableStream,CompressionStream,DecompressionStream,Blob,Response,AbortSignal,fetch:server,TypeError,
       readState:async()=>structuredClone(pair),save:async p=>pair=structuredClone(p),
-      scan:async()=>({changes:[["chat","1",null,text]],index:{[db.keyOf("chat","1")]:await db.hash(text)},missing:0,skipped:0,reasons:{}}),
+      scan:async(_index,progress)=>{
+        progress("正在核对本机记录 · 1");
+        const snapshot=text;
+        if(during){
+          text=during;during=null;
+          listener({"idb://AiPhoneChatDB/messages/":{}});
+        }
+        if(fault==="cancel"){fault="";el("back").onclick();}
+        return {changes:[["chat","1",null,snapshot]],index:{[db.keyOf("chat","1")]:await db.hash(snapshot)},
+          missing:0,skipped:skip?1:0,reasons:skip?{"skip.story.format":1}:{}};
+      },
       plan:async writes=>({writes,index:{},conflicts:[]}),apply:async s=>received=s.writes[0][3]});
     const api=vm.runInContext(engine+"\n"+ui+"\n;({busy:()=>busy,link:()=>link})",context);
     async function settle(){
@@ -73,14 +90,18 @@ function phone(device){
       assert.ok(!api.busy());
     }
     await settle();
-    const runTicket=vm.runInContext("(()=>{"+manual+";return manualSave;})()",context);
-    return {el,events,flags,link:api.link(),save:async()=>{
+    const {manualSave:runTicket,watchMessages}=vm.runInContext("(()=>{"+manual+";return {manualSave,watchMessages};})()",context);
+    return {el,events,flags,link:api.link(),save:async(next)=>{
       const before=requests, wasDirect=flags()==="--1-";
       url="";
       await el("saveNow").onclick();await settle();
       assert.equal(url,"/");
       if(wasDirect)assert.equal(requests,before);
       const prior=jobs, badges=[],busy={current:false};
+      during=next;
+      const stop=watchMessages(busy,b=>badges.push(b));
+      listener({"idb://AiPhoneKvDB/entries/":{}});
+      assert.equal(badges.length,0);
       runTicket(b=>badges.push(b),busy)(); // strict mode remount
       runTicket(b=>badges.push(b),busy);
       await Promise.resolve();
@@ -90,13 +111,19 @@ function phone(device){
       assert.ok(!busy.current);
       assert.equal(runTicket(()=>{},busy),undefined);
       assert.equal(jobs,prior+1);
-      return badges.at(-1).text;
+      const label=badges.at(-1).text;
+      if(next){
+        listener({"idb://AiPhoneStoryDB/messages/:dels":{}});
+        assert.match(badges.at(-1).text,/有新进度未存档/);
+      }
+      stop();
+      return label;
     },click:async id=>{
       assert.ok(!el(id).hidden,id);
       await el(id).onclick();await settle();
     }};
   }
-  return {open,change:v=>text=v,received:()=>received};
+  return {open,change:v=>text=v,skip:v=>skip=v,received:()=>received};
 }
 const android=phone("A"), peer=phone("B");
 let a=await android.open();
@@ -137,15 +164,19 @@ assert.match(await a.save(),/连接中断/);
 a=await android.open();
 assert.equal(a.flags(),"--1-");
 assert.equal(a.el("receipt").dataset.kind,"warn");
-assert.equal(a.el("allow").hidden,true);
+assert.equal(a.el("allow").hidden,false); // retry always rescans, never shares the older receipt
 assert.notEqual((await head()).held.id,first.id);
 assert.equal((await head()).snap,undefined);
 assert.match(await a.save(),/已存档/);
 a=await android.open();
 const second=(await head()).held;
-const oldSize=blobs.size;
+const oldSize=blobs.size,priorParts=partWrites,previousVersion=version;
 await a.click("allow");
 assert.equal(blobs.size,oldSize);
+assert.equal(partWrites,priorParts);
+assert.equal(version,previousVersion+1); // only the explicit publish
+assert.equal((await head()).snap.at,second.at);
+assert.match(a.el("status").textContent,/沿用上次/);
 assert.equal(a.flags(),"-11-");
 assert.equal((await head()).snap.id,second.id);
 assert.equal((await head()).held,undefined);
@@ -172,10 +203,40 @@ a=await android.open();await a.click("auto");
 assert.equal(a.flags(),"--1-");
 console.log("PASS: recover legacy offers, failed pause, lost share acknowledgement and auto re-enable");
 android.change("third");
-assert.match(await a.save(),/已存档/);
-a=await android.open();await a.click("allow");
+assert.match(await a.save("during-save"),/待核对/);
+a=await android.open();
+assert.match(a.el("receipt").textContent,/未存档/);
+const previous=(await head()).held;
+android.skip(true);
+await a.click("allow");
+assert.equal(a.flags(),"--1-");
+assert.match(a.el("receipt").textContent,/聊天或剧情/);
+assert.equal((await head()).held.id,previous.id);
+android.skip(false);
+fault="reject";await a.click("allow");
+assert.equal((await head()).snap,undefined);
+assert.equal(a.flags(),"--1-");
+assert.equal((await head()).held.id,previous.id);
+fault="lost";await a.click("allow");
+assert.equal(a.flags(),"--1-");
+assert.equal((await head()).snap,undefined);
+assert.notEqual((await head()).held.id,previous.id);
+b=await peer.open();assert.equal(b.el("take").hidden,true);
+fault="cancel";await a.click("allow");
+assert.equal(a.flags(),"--1-");
+assert.equal((await head()).snap,undefined);
+await a.click("allow");
+assert.equal(a.flags(),"-11-");
+assert.doesNotMatch(a.el("receipt").textContent,/未存档/);
+await a.click("pause");
+android.change("no-hint"); // an unobserved update must be caught by the real comparison
+const parts=partWrites;
+await a.click("allow");
+assert.ok(partWrites>parts);
+assert.match(a.el("status").textContent,/最新进度已存档/);
+console.log("PASS: writes during and after save, skipped messages, failed refresh, cancelled offer and missed hint");
 b=await peer.open();await b.click("take");
-assert.equal(peer.received(),"third");
+assert.equal(peer.received(),"no-hint");
 await a.click("pause");
 assert.ok(a.flags().endsWith("1"));
 assert.equal((await head()).to,"B");

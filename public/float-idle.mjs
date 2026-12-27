@@ -1,5 +1,5 @@
 import {readState} from "./float-db.mjs?v=43";
-import {channel,checkpoint} from "./float-engine.mjs?v=65";
+import {channel,checkpoint} from "./float-engine.mjs?v=66";
 
 // All IndexedDB reads, hashing, compression and encryption run off the input thread.
 let cancelled=false;
@@ -18,7 +18,14 @@ self.onmessage=async({data})=>{
       }
       const keys=new Set(data.pending);
       const hold=data.manual===true && data.direct===true;
-      const result=await checkpoint(pair,link,k=>keys.has(k),()=>!cancelled,hold);
+      let last=0;
+      const refresh=data.refresh===true;
+      const report=message=>{
+        if(!refresh || Date.now()-last<300)return;
+        last=Date.now();
+        self.postMessage({progress:message});
+      };
+      const result=await checkpoint(pair,link,k=>keys.has(k),()=>!cancelled,hold,{refresh,report});
       if(data.manual && !result.away){
         const {head}=await link.head();
         const saved=hold?head?.held:head?.snap;
@@ -37,6 +44,7 @@ self.onmessage=async({data})=>{
     // Only return a fixed reason, never record content, access tokens or request details.
     const reason=e?.name==="QuotaExceededError"?"本机空间不足。":
       e?.name==="TimeoutError"||e?.name==="TypeError"?"连接或保存中断，请检查网络。":
+      e?.message==="messages-skipped"?"有聊天或剧情记录未能存入，请先检查本机记录。":
       e?.message?.includes("未写入")?"本机还有记录没有写完。":
       e?.message?.includes("超过手机")?"变化太多，请保留原机并使用常规备份。":
       e?.message?.includes("无法读取")||e?.message?.includes("未能读取")?"本机有模块尚未初始化。":

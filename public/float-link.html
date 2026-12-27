@@ -82,6 +82,7 @@ dialog p{white-space:pre-line}
 <button id="enable" class="primary">同意并开启自动保存</button></details>
 <button id="saveNow" class="primary" hidden>立即手动存档</button>
 <button id="allow" hidden>允许另一台接续</button>
+<small id="allowHelp" hidden>换机前自动核对并补存，成功后另一台才能接续。本机将恢复联网核对。</small>
 <button id="pause" hidden>暂停换机，恢复本机直开</button>
 <small id="saveHelp"></small>
 </div>
@@ -89,7 +90,7 @@ dialog p{white-space:pre-line}
 <output id="error" role="alert"></output>
 <small id="warn"></small>
 <details id="details" hidden><summary id="detailLabel">保存详情</summary><small id="counts"></small></details>
-<small id="exitHelp" hidden>先退出另一台的 Float。若还有新消息，请先在那台保存一次。</small>
+<small id="exitHelp" hidden>先退出另一台的 Float。若还有新消息，请在原机重新核对并允许接续。</small>
 <button id="take" class="primary" hidden>在这台继续</button>
 <button id="go" class="primary" hidden>确认</button>
 <button id="recall" class="primary" hidden>取消交接，留在本机</button>
@@ -121,4 +122,4 @@ dialog p{white-space:pre-line}
 </div></main>
 <dialog id="question" aria-labelledby="prompt"><p id="prompt"></p>
 <button class="primary" id="yes"></button><button id="no" autofocus>取消</button></dialog>
-<script type="module" src="/float-ui.mjs?v=65"></script></html>
+<script type="module" src="/float-ui.mjs?v=66"></script></html>
