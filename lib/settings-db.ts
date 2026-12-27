@@ -239,3 +239,9 @@ export async function acceptBookEdits(before: WorldBookConfig[], after: WorldBoo
         window.dispatchEvent(new Event("float-worldbooks-refreshed"));
     }
 }
+
+// The cloud sender must only project committed, locally selected presets.
+export async function readCommittedPresets106(): Promise<PresetConfig[]> {
+    await _presetsWriteQueue;
+    return settingsDb.presets.toArray();
+}
