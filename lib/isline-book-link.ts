@@ -1,4 +1,5 @@
 "use client";
+import {selectedReaders101} from "./isline-readers";
 import { mountBookCloud } from "./isline-cloud";
 import { useAccount } from "./account-context";
 import { useEffect } from "react";
@@ -31,7 +32,7 @@ export function IslineBookLink(){
     const key=location.hash.match(/^#isline-books-([0-9a-f]{32})$/)?.[1];
     const peer=window.opener as Window|null;
     if(!key||!peer||window!==window.top)return;
-    let to="",alive=true,ready=false,serial=0,mode="ask",holding=false;
+    let shareReaders=false,to="",alive=true,ready=false,serial=0,mode="ask",holding=false;
     let sub:ReturnType<typeof watchCommittedBooks>|undefined;
     let rows:WorldBookConfig[]=[],chosen=new Set<string>(),signature="",queued=false;
     let timer=0;
@@ -51,11 +52,13 @@ export function IslineBookLink(){
     function end(){
       if(!alive)return;
       send("end");alive=false;window.clearInterval(timer);sub?.unsubscribe();pane.remove();chip.remove();
+      window.removeEventListener("settings-bindings-updated",changed);window.removeEventListener("characters-updated",changed);
       window.removeEventListener("message",receive);window.removeEventListener("pagehide",end);
       window.removeEventListener("float-owner-away",end);window.removeEventListener("storage",parked);
       document.removeEventListener("visibilitychange",pause);document.removeEventListener("float-owner-ready",resume);
       rows=[];chosen.clear();signature="";
     }
+    function changed(){if(ready&&shareReaders&&mode!=="manual")publish(false)}
     function parked(e:StorageEvent){if(e.key==="float.link.parked.v1"&&e.newValue==="1")end()}
     function pause(){if(document.hidden)holding=true}
     function resume(){holding=false;if(!ready&&to)invite();else if(queued)publish(false)}
@@ -64,11 +67,12 @@ export function IslineBookLink(){
       if(!owned()){queued=true;return}
       queued=false;
       const books=transferableBooks(rows,chosen);
-      const text=JSON.stringify(books);
+      const readers=selectedReaders101(books,shareReaders);
+      const text=JSON.stringify({books,readers});
       if(text===signature&&!force)return;
       if(text.length>24000000||new Blob([text]).size>24000000){send("large");chip.textContent="书 · 请分批";return}
       signature=text;
-      send("books",{books,missing:chosen.size-books.length,serial:++serial});
+      send("books",{books,readers,missing:chosen.size-books.length,serial:++serial});
       chip.textContent="书 · 已发送 "+books.length+" 本";
     }
     function button(text:string,act:()=>void,primary=false){
@@ -79,6 +83,8 @@ export function IslineBookLink(){
       if(!owned()||sub||!to)return;
       const address=el("b",to),choices=el("div","正在读取书目…"),note=el("p","请核对上面的网址和屿电显示的配对标记。仅向该页面发送你选中的书，直到断开。");
       address.style.overflowWrap="anywhere";
+      const readers=el("input");readers.type="checkbox";
+      const readerRow=el("label"," 同时发送绑定关系（角色姓名、全局与例外）");readerRow.prepend(readers);readerRow.style.display="block";
       const all=el("input");all.type="checkbox";
       const allRow=el("label"," 全选本次书目");allRow.prepend(all);
       let boxes:HTMLInputElement[]=[];
@@ -87,10 +93,10 @@ export function IslineBookLink(){
         if(!owned()||!alive||ready)return;
         chosen=new Set(boxes.filter(c=>c.checked).map(c=>c.value));
         if(!chosen.size){note.textContent="先选一本需要同步的书。";return}
-        ready=true;pane.close();document.body.append(chip);
+        shareReaders=readers.checked;ready=true;pane.close();document.body.append(chip);
         send("paired");publish(true);
       },true);
-      pane.replaceChildren(el("strong","与屿电连接　"+key!.slice(0,6).toUpperCase()),el("br"),address,note,allRow,choices,allow,button("取消",end));
+      pane.replaceChildren(el("strong","与屿电连接　"+key!.slice(0,6).toUpperCase()),el("br"),address,note,readerRow,allRow,choices,allow,button("取消",end));
       document.body.append(pane);pane.oncancel=end;pane.showModal();
       sub=watchCommittedBooks(list=>{
         if(!alive)return;
@@ -106,7 +112,7 @@ export function IslineBookLink(){
       },()=>{send("readError");end()});
     }
     chip.onclick=()=>{
-      pane.replaceChildren(el("strong","正在连接屿电"),el("p",to),el("p","已选 "+chosen.size+" 本。只发送世界书，关闭或刷新后需重新连接。"),
+      pane.replaceChildren(el("strong","正在连接屿电"),el("p",to),el("p","已选 "+chosen.size+" 本。"+(shareReaders?"同时发送绑定关系。":"")+"关闭或刷新后需重新连接。"),
         button("现在发送",()=>{pane.close();publish(true)},true),button("断开连接",end),button("返回",()=>pane.close()));
       pane.oncancel=()=>{};pane.showModal()
     };
@@ -121,6 +127,7 @@ export function IslineBookLink(){
       if(x.op==="pull"&&ready){if(!owned())send("foreground");publish(true)}
       if(x.op==="mode"&&ready&&mode!=="manual")publish(true)
     }
+    window.addEventListener("settings-bindings-updated",changed);window.addEventListener("characters-updated",changed);
     window.addEventListener("message",receive);window.addEventListener("pagehide",end);
     window.addEventListener("float-owner-away",end);window.addEventListener("storage",parked);
     document.addEventListener("visibilitychange",pause);document.addEventListener("float-owner-ready",resume);

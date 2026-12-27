@@ -1,9 +1,10 @@
 "use client";
+import {selectedReaders101} from "./isline-readers";
 import {shelf96} from "./isline-shelf";
 import {watchCommittedBooks,acceptBookEdits} from "./settings-db";
 import type {WorldBookConfig} from "./settings-types";
 
-type Sender={code:string,ids:string[],auto:boolean,twoWay?:boolean,rev:number,last:string};
+type Sender={code:string,ids:string[],auto:boolean,readers?:boolean,twoWay?:boolean,rev:number,last:string};
 type Project=(rows:WorldBookConfig[],chosen:Set<string>)=>unknown[];
 type Obj=Record<string,unknown>;
 function fields(value:unknown,allowed:string[]):Obj{
@@ -94,7 +95,8 @@ export function mountBookCloud(transfer:(rows:WorldBookConfig[],chosen:Set<strin
    const chosen=new Set(choice.ids);
    let list=transfer(rows,chosen);
    if(!list.length)throw Error("missing");
-   let text=JSON.stringify({books:list,missing:choice.ids.length-list.length});
+   let readers=selectedReaders101(list,choice.readers);
+   let text=JSON.stringify({books:list,readers,missing:choice.ids.length-list.length});
    let last=await api.hash(text);
    if(!manual&&!choice.twoWay&&last===choice.last)return;
    const current:Sender|null=await api.local(slot);
@@ -120,9 +122,10 @@ export function mountBookCloud(transfer:(rows:WorldBookConfig[],chosen:Set<strin
    const changes=new Map(updates.map(b=>[b.id,b]));
    const next=original.map(b=>changes.get(b.id)||b);
    list=transfer(next,chosen);
-   text=JSON.stringify({books:list,missing:choice.ids.length-list.length});
+   readers=selectedReaders101(list,choice.readers);
+   text=JSON.stringify({books:list,readers,missing:choice.ids.length-list.length});
    last=await api.hash(text);
-   const envelope=JSON.stringify({books:list,missing:choice.ids.length-list.length,twoWay:!!choice.twoWay,rejected:discard||undefined});
+   const envelope=JSON.stringify({books:list,readers,missing:choice.ids.length-list.length,twoWay:!!choice.twoWay,rejected:discard||undefined});
    const box=await api.seal(choice.code,choice.rev+1,envelope);
    if(!active())return;
    if(rows!==original){queued=true;throw Error("retry")}
@@ -138,7 +141,7 @@ export function mountBookCloud(transfer:(rows:WorldBookConfig[],chosen:Set<strin
    cfg=saved;paused=false;conflictId="";
    await api.local(slot,saved);
    if(!alive||generation!==tick)return;
-   tell((updates.length?"已接收屿电修改 "+updates.length+" 本。":"")+(saved.twoWay?"双向同步已开启。":"")+"已加密发送 "+list.length+" 本 · 第 "+result.rev+" 次。现在可以去屿电取回。"+(list.length!==choice.ids.length?" 有书缺失，屿电会保留原书。":""));
+   tell((updates.length?"已接收屿电修改 "+updates.length+" 本。":"")+(saved.twoWay?"双向同步已开启。":"")+"已加密发送 "+list.length+" 本"+(choice.readers?(readers?"（含绑定）":"（未读到绑定，请在配置绑定中检查）"):"")+" · 第 "+result.rev+" 次。现在可以去屿电取回。"+(list.length!==choice.ids.length?" 有书缺失，屿电会保留原书。":""));
    if(pane.open)render()
   }catch(e){
    if(!alive||generation!==tick)return;
@@ -194,10 +197,12 @@ export function mountBookCloud(transfer:(rows:WorldBookConfig[],chosen:Set<strin
   const all=check("全选本机书目",boxes.length>0&&boxes.every(b=>b.checked));
   all.input.onchange=()=>boxes.forEach(b=>b.checked=all.input.checked);
   boxes.forEach(b=>b.onchange=()=>all.input.checked=boxes.every(x=>x.checked));
-  const note2=dom("p","仅传所选书目。双向开启后，回到 Float 会自动查收书名和已有条目修改。绑定、分组、聊天和剧情各自保留。请勿分享配对码。");
+  const readers=check("同时发送绑定关系（角色姓名、全局与例外）",keep?(pane.querySelector<HTMLInputElement>("[data-readers]")?.checked??!!cfg?.readers):!!cfg?.readers);
+  readers.input.dataset.readers="1";
+  const note2=dom("p","仅传所选书目。双向开启后，回到 Float 会自动查收书名和已有条目修改。绑定单向发给屿电，确认后生效。分应用设置、分组、聊天和剧情各自保留。请勿分享配对码。");
   note2.style.cssText="font-size:14px;color:#466069";
-  pane.append(all.l,list,auto.l,both.l,note2,status,btn(cfg?"保存选择并立即发送":"配对并发送所选书目",()=>{
-   void publish({code:cfg?.code||input.value.trim(),ids:boxes.filter(b=>b.checked).map(b=>b.value),auto:auto.input.checked,twoWay:auto.input.checked&&both.input.checked,rev:cfg?.rev||0,last:cfg?.last||""},true)
+  pane.append(all.l,list,readers.l,auto.l,both.l,note2,status,btn(cfg?"保存选择并立即发送":"配对并发送所选书目",()=>{
+   void publish({code:cfg?.code||input.value.trim(),ids:boxes.filter(b=>b.checked).map(b=>b.value),auto:auto.input.checked,readers:readers.input.checked,twoWay:auto.input.checked&&both.input.checked,rev:cfg?.rev||0,last:cfg?.last||""},true)
   },true));
   if(cfg){
    if(conflictId&&paused)pane.append(btn("保留 Float 版本并重新发送",()=>{
@@ -214,6 +219,7 @@ export function mountBookCloud(transfer:(rows:WorldBookConfig[],chosen:Set<strin
   waiting=false;resumeChip.remove();render();watch();
   if(!pane.open){document.body.append(pane);pane.showModal()}
  }
+ function changed(){if(cfg?.readers)schedule()}
  function routeChanged(){if(location.hash===route)show()}
  function resume(){hold=false;if(!owned())return;if(cfg)watch();if(waiting)show();schedule()}
  function hide(){if(document.hidden){hold=true;clearTimeout(timer)}else if(cfg?.twoWay&&localStorage.getItem("float.link.parked.v1")!=="1"){hold=false;schedule(400)}}
@@ -222,6 +228,7 @@ export function mountBookCloud(transfer:(rows:WorldBookConfig[],chosen:Set<strin
  const poll=window.setInterval(()=>{if(waiting&&owned()&&ready)show();else if(cfg&&!sub&&owned())watch();else if(cfg?.twoWay&&loaded&&!paused&&owned()&&!writing&&!pane.open&&Date.now()-lastPoll>60000)void publish(cfg,false)},2500);
  pane.onclose=()=>{pane.replaceChildren();if(location.hash===route)history.replaceState(history.state,"",location.pathname+location.search);if(!cfg){sub?.unsubscribe();sub=undefined;rows=[];loaded=false}schedule()};
  resumeChip.onclick=show;
+ window.addEventListener("settings-bindings-updated",changed);window.addEventListener("characters-updated",changed);
  window.addEventListener("hashchange",routeChanged);document.addEventListener("visibilitychange",hide);
  document.addEventListener("float-owner-ready",resume);window.addEventListener("float-owner-away",away);window.addEventListener("storage",parked);
  const started=generation;
@@ -229,6 +236,7 @@ export function mountBookCloud(transfer:(rows:WorldBookConfig[],chosen:Set<strin
   if(!alive||started!==generation)return;ready=true;routeChanged();if(cfg&&owned())watch()
  });
  return ()=>{alive=false;away();clearInterval(poll);pane.remove();
+  window.removeEventListener("settings-bindings-updated",changed);window.removeEventListener("characters-updated",changed);
   window.removeEventListener("hashchange",routeChanged);document.removeEventListener("visibilitychange",hide);document.removeEventListener("float-owner-ready",resume);
   window.removeEventListener("float-owner-away",away);window.removeEventListener("storage",parked)}
 }
