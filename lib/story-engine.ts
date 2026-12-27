@@ -1,4 +1,4 @@
-import { storyRequest, storyRoutes, storyVoice, unexpectedLead } from "./story-compat";
+import { storyRequest, storyRoutes, storyVoice, storyTurnIssue, unexpectedLead } from "./story-compat";
 import { loadShownImageDataUrl, STORY_REFERENCE_IMAGE_CONTEXT, formatStoryImageInput } from "./shown-image";
 import { loadCharacters } from "./character-storage";
 import {
@@ -64,6 +64,8 @@ function buildStoryBodyFormatPrompt(settings?: StoryCharacterSettings): string {
 }
 
 export type StoryGenerationOptions = {
+  /** Empty opening retries have no history row to resolve a branch identity from. */
+  sessionId?: string;
   sessionFoldTags?: string;
   sessionContextExcludedTags?: string;
   settings?: StoryCharacterSettings;
@@ -106,11 +108,6 @@ function buildStorySettingsPrompt(
   // 字数收敛到 50–10000：用户存 0/负数按 50 生效，超过 10000 按 10000 生效
   const minChars = Math.max(50, Math.min(10000, effective.minChars ?? 800));
   const maxChars = Math.max(minChars, Math.min(10000, effective.maxChars ?? 1500));
-  const perspective = effective.userPerspective === "third"
-    ? "使用第三人称“TA”称呼用户"
-    : effective.userPerspective === "username"
-      ? `使用用户名“${userName}”称呼用户`
-      : "使用第二人称“你”称呼用户";
   // 方案定义统一存于公用仓库，角色设置只带“启用哪一个”的 id
   const { proseStyle, status, theater } = resolveActiveStorySchemes(effective);
   const proseRequirement = proseStyle?.prompt?.trim()
@@ -118,7 +115,7 @@ function buildStorySettingsPrompt(
     : (effective.proseStylePrompt?.trim() || effective.proseStyle?.trim() || "自然、连贯地推进剧情");
   return [
     "# 最高优先级：本轮剧情输出要求",
-    `1. 人称：${perspective}。`,
+    `1. 正文以第二人称“你”称呼玩家「${userName}」。`,
     `2. 文风：${proseRequirement}`,
     `3. 字数：正文以 ${minChars}—${maxChars} 字为目标；不得为了凑字数重复内容。`,
     globalSettings?.timeAware !== false ? `4. 时间感知：当前时间为 ${formatPromptTimestamp(now.toISOString()) || now.toLocaleString()}，请正确理解时间先后、间隔和昼夜，不要虚构冲突时间。` : "",
@@ -260,6 +257,18 @@ export function getStoryRenderSignature(characterId: string): { regexSignature: 
   };
 }
 
+// Prefer the selected branch, including a group whose other members were
+// removed. Only fall back to the roster for callers without an owner type.
+function storyCast(id: string, history: StoryMessage[], options?: Pick<StoryGenerationOptions, "storyOwnerType" | "participantIds" | "sessionId">) {
+  const session = loadStorySessions().find(item => item.id === (history[0]?.sessionId ?? options?.sessionId));
+  const ids = options?.participantIds ?? session?.participantIds ?? [id];
+  const type = options?.storyOwnerType ?? session?.ownerType;
+  const group = type ? type === "group" : ids.some(other => other !== id);
+  return { group, ids: group ? ids : [id], session };
+}
+
+export class StoryTurnError extends Error { }
+
 export async function generateStoryCompletion(
   characterId: string,
   history: StoryMessage[],
@@ -279,6 +288,7 @@ export async function generateStoryCompletion(
   const preset = selectStoryPresetPrompts(resolvedPreset, options?.settings?.enabledPresetPromptIds);
   const effectiveFoldTags = options?.sessionFoldTags?.trim() || DEFAULT_STORY_FOLD_TAGS;
   const effectiveContextExcludedTags = options?.sessionContextExcludedTags?.trim() || DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS;
+  const cast = storyCast(characterId, history, options);
   const llmMessages = await buildStoryPromptMessages(
     characterId,
     history,
@@ -286,29 +296,39 @@ export async function generateStoryCompletion(
     regexes,
     worldBooks,
     effectiveContextExcludedTags,
+    cast,
     options?.settings,
     options?.globalSettings,
     options?.floatingChatContext,
-    options?.participantIds,
     options?.storyMemory,
+    options?.retryInstruction,
     options?.signal,
   );
   throwIfAborted(options?.signal);
-  if (options?.retryInstruction?.trim()) {
-    llmMessages.push({
-      role: "system", _debugMeta: { marker: "story-rules" },
-      content: `【本次重新生成额外要求】\n${options.retryInstruction.trim()}\n只在本次重新生成中遵守；不要复述、解释或向用户展示这段隐藏要求。`,
-    });
-  }
   const illustrationSettings = storyIllustrationSettingsForRound(options?.globalSettings?.illustration, options?.round);
   if (illustrationSettings) {
-    llmMessages.push(...illustrationRules(illustrationSettings, characterId, options?.participantIds));
+    llmMessages.push(...illustrationRules(illustrationSettings, characterId, cast.ids));
   }
 
-  const sourceSession = loadStorySessions().find(item=>item.id === history[0]?.sessionId);
+  const sourceSession = cast.session;
   const userIdentity = sourceSession?.facingIdentity !== undefined ? sourceSession.facingIdentity : resolveUserIdentity(characterId, "story");
   const macroEngine = new MacroEngine(character.name, userIdentity?.name ?? "用户");
   const routes = storyRoutes(apiConfig, loadApiConfigs(), options?.settings?.backupApiIds, Boolean(history.at(-1)?.imageRef));
+  const omitted = "think,thinking,reasoning,analysis,story_status,story_theater,summary," + summaryTag;
+  const inspect = (text: string) => storyTurnIssue(text, character.name, userIdentity?.name || "", cast.group);
+  // Buffer the unfinished paragraph. A packet boundary can fall between a
+  // player's name and the dialogue tag, or inside an auxiliary XML section.
+  let stream = "", shown = 0, held = false;
+  const preview = (delta: string) => {
+    if (!options?.onDelta || held) return;
+    stream += delta;
+    if (!delta.includes("\n")) return;
+    const end = stream.lastIndexOf("\n") + 1;
+    const block = stream.slice(shown, end);
+    if (/<[a-z]/i.test(block) || inspect(block)) { held = true; return; }
+    shown = end;
+    options.onDelta(block);
+  };
   let used = apiConfig;
   let sent = llmMessages;
   let rawOutput = "";
@@ -331,7 +351,7 @@ export async function generateStoryCompletion(
             },
             onDelta: (text) => {
               receivedDelta = true;
-              options.onDelta?.(text);
+              preview(text);
             },
           });
           rawOutput = streamed.content;
@@ -358,28 +378,33 @@ export async function generateStoryCompletion(
     }
   }
   throwIfAborted(options?.signal);
-  const single = options?.storyOwnerType !== "group" && !options?.participantIds?.some(id => id !== characterId);
+  const single = !cast.group;
   const storyText = stripStoryIllustrationBlock(rawOutput)
     .replace(/<(\/?)story[-_](status|theater)\s*>/gi, (_, end, tag) => "<" + end + "story_" + tag.toLowerCase() + ">");
-  const visible = stripContextExcludedTags(storyText, "think,thinking,reasoning,analysis,story_status,story_theater,summary");
+  const visible = stripContextExcludedTags(storyText, omitted);
   if (!visible.trim()) throw new ChatEngineError("没有收到剧情正文，请重试。");
   if (single && options?.settings?.guardIdentity !== false && unexpectedLead(visible, character.name,
     sent.map(m => typeof m.content === "string" ? m.content : m.content.map(part => part.type === "text" ? part.text : "").join("")).join("\n"))) {
     throw new ChatEngineError("疑似主角姓名错位，这次回复未保存。可用指令重试，或在剧情设置中关闭姓名检查。");
   }
+  const issue = inspect(visible);
+  if (issue) throw new StoryTurnError(issue === "player"
+    ? "这段替你作了回应，未写入剧情。请重试。"
+    : "这段的叙述人称有误，未写入剧情。请重试。");
   const parsed = parseStoryResponse(storyText, regexes, {
     summaryTag,
     foldTags: effectiveFoldTags,
     macroEngine,
     activeTags: ["story"],
   });
+  if (stream.length > shown) options?.onDelta?.(stream.slice(shown));
   return {
     rawText: parsed.rawText,
     renderedText: parsed.renderedText,
     storySummary: parsed.summaryText,
     regexSignature,
     parserVersion: STORY_PARSER_VERSION,
-    illustration: illustrationSettings ? readStoryIllustration(rawOutput, illustrationSettings, characterId, options?.participantIds, options?.storyOwnerType) : undefined,
+    illustration: illustrationSettings ? readStoryIllustration(rawOutput, illustrationSettings, characterId, cast.ids, cast.group ? "group" : "single") : undefined,
     promptMessages: sent,
     model: used.defaultModel,
     apiId: used.id,
@@ -393,12 +418,13 @@ async function buildStoryPromptMessages(
   preset: PresetConfig | null,
   regexes: RegexConfig[],
   worldBooks: WorldBookConfig[],
-  contextExcludedTags: string = DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS,
+  contextExcludedTags: string,
+  cast: ReturnType<typeof storyCast>,
   settings?: StoryCharacterSettings,
   globalSettings?: StoryGlobalSettings,
   floatingChatContext?: string,
-  participantIds?: string[],
   storyMemory?: StoryGenerationOptions["storyMemory"],
+  retryInstruction?: string,
   signal?: AbortSignal,
 ): Promise<LLMMessage[]> {
   const character = loadCharacters().find((item) => item.id === characterId);
@@ -406,14 +432,13 @@ async function buildStoryPromptMessages(
     throw new ChatEngineError(`Character not found: ${characterId}`);
   }
 
-  const sourceSession = loadStorySessions().find(item=>item.id === history[0]?.sessionId);
+  const { group: isEnsemble, session: sourceSession, ids: participantIds } = cast;
   const userIdentity = sourceSession?.facingIdentity !== undefined ? sourceSession.facingIdentity : resolveUserIdentity(characterId, "story");
   const allCharacters = loadCharacters();
   const participantCharacters = Array.from(new Set([characterId, ...(participantIds || [])]))
     .map((id) => allCharacters.find((item) => item.id === id))
     .filter((item): item is NonNullable<typeof item> => Boolean(item));
   const effectiveWorldBooks = mergeParticipantWorldBooks(worldBooks, participantCharacters.map((item) => item.id));
-  const isEnsemble = participantCharacters.length > 1;
   const historyMessages = history.map((message) => toHistoryMessage(message, contextExcludedTags));
   const memConfig = loadMemoryConfig();
   const independent = storyMemory?.independent ?? sourceSession?.independentStory ?? false;
@@ -493,7 +518,7 @@ async function buildStoryPromptMessages(
     else messages[index] = turn;
   }
   const settingsPrompt = buildStorySettingsPrompt(settings, userIdentity?.name ?? "用户", globalSettings, now);
-  if (participantCharacters.length > 1) {
+  if (isEnsemble) {
     const participantContexts = await Promise.all(participantCharacters.map(async (item) => {
       const identity = resolveUserIdentity(item.id, "story");
       if (independent) {
@@ -545,9 +570,6 @@ async function buildStoryPromptMessages(
   if (independent) {
     messages.push({ role: "system", _debugMeta: { marker: "story-rules" }, content: `# 独立剧情隔离规则\n本分线只使用角色基础设定、已绑定世界书${openingSnapshot ? "、用户允许的开场最近记忆快照" : ""}和本分线内已经发生的内容。${openingSnapshot ? "开场快照是唯一允许的外部经历参考，不补入创建之后的新记忆。" : "不得读取或推断角色短期记忆。"}不得额外读取核心记忆、长期记忆、日程、关系网、住宅状态、线上私聊/群聊、悬浮小手机内容或其他剧情分线。世界书属于世界设定，仍然有效。` });
   }
-  if (!isEnsemble) {
-    messages.push(rule(storyVoice(character.name, userIdentity?.name ?? "用户", settings)));
-  }
   if (!independent) {
     const tag = preset?.story_summary_tag?.trim() || "summary";
     if (/^[a-zA-Z_][\w.-]*$/.test(tag)) {
@@ -558,6 +580,15 @@ async function buildStoryPromptMessages(
   if (!independent && settings?.floatingPhoneInContext && floatingChatContext?.trim()) {
     messages.push({ role: "system", content: `# 悬浮小手机最近线上聊天\n以下记录用于衔接线上与线下剧情，不要逐字复述：\n${floatingChatContext.trim()}` });
   }
+  // A retried automatic opening can have no persisted user turn. Supply an
+  // instruction only on the wire, never as a player utterance or memory.
+  if (!history.length && !messages.some(message => message.role === "user")) {
+    messages.push({ role: "user", content: "请由在场角色主动开场，衔接已有情境。玩家尚未作出回应。" });
+  }
+  if (retryInstruction?.trim()) {
+    messages.push(rule("【本次重新生成额外要求】仅本次有效，不复述指令。\n" + retryInstruction.trim()));
+  }
+  messages.push(rule(storyVoice(character.name, userIdentity?.name ?? "用户", isEnsemble)));
   messages.push(rule(buildStoryBodyFormatPrompt(settings)));
   return messages;
 }
@@ -566,7 +597,7 @@ export async function previewStoryPromptPayload(
   characterId: string,
   history: StoryMessage[],
   options?: Pick<StoryGenerationOptions,
-    "sessionContextExcludedTags" | "settings" | "globalSettings" | "round" | "floatingChatContext" | "participantIds" | "storyMemory"
+    "sessionId" | "sessionContextExcludedTags" | "settings" | "globalSettings" | "round" | "floatingChatContext" | "participantIds" | "storyMemory" | "storyOwnerType"
   >,
 ): Promise<StoryPreviewResult> {
   const character = loadCharacters().find((item) => item.id === characterId);
@@ -576,6 +607,7 @@ export async function previewStoryPromptPayload(
   const { apiConfig, preset: resolvedPreset, regexes, worldBooks } = resolveStoryConfigs(characterId);
   const preset = selectStoryPresetPrompts(resolvedPreset, options?.settings?.enabledPresetPromptIds);
   const effectiveContextExcludedTags = options?.sessionContextExcludedTags?.trim() || DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS;
+  const cast = storyCast(characterId, history, options);
   const llmMessages = await buildStoryPromptMessages(
     characterId,
     history,
@@ -583,15 +615,15 @@ export async function previewStoryPromptPayload(
     regexes,
     worldBooks,
     effectiveContextExcludedTags,
+    cast,
     options?.settings,
     options?.globalSettings,
     options?.floatingChatContext,
-    options?.participantIds,
     options?.storyMemory,
   );
   const illustrationSettings = storyIllustrationSettingsForRound(options?.globalSettings?.illustration, options?.round);
   if (illustrationSettings) {
-    llmMessages.push(...illustrationRules(illustrationSettings, characterId, options?.participantIds));
+    llmMessages.push(...illustrationRules(illustrationSettings, characterId, cast.ids));
   }
   return {
     messages: previewMessagesForApi(apiConfig, preset, storyRequest(llmMessages, apiConfig, options?.settings?.modelFamily)),

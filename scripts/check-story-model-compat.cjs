@@ -79,6 +79,51 @@ async function main(){
   assert.equal(compat.storyRequest(rules,configs[1],"generic"),rules);
   assert.deepEqual(compat.storyRoutes(configs[0],configs,["b","b"],false).map(x=>x.id),["a","b"]);
   assert.deepEqual(compat.storyRoutes(configs[0],configs,["b","c"],true),[configs[0]]);
+  // Narrative mode wins over stale preferences, examples and retry notes.
+  const legacy = {...opts,settings:{narrator:"third",userPerspective:"username",guardIdentity:false},
+    retryInstruction:"保留原来的地点",globalSettings:{streamingEnabled:true}};
+  const group = {...legacy,storyOwnerType:"group",participantIds:["one","two"]};
+  const clean = "我把借书卡递到你面前。\n「我去拿书。你先看哪一本？」";
+  const multi = "林岸把借书卡递到你面前。贺宁推开窗。\n「我去拿书。」他指了指书架。";
+  output=clean;
+  const opening=await engine.generateStoryCompletion("one",[],legacy);
+  assert.ok(opening.promptMessages.some(m=>m.role==="user" && m.content.includes("主动开场")));
+  session.facingIdentity={name:"支线玩家"};
+  const retryEmpty=await engine.generateStoryCompletion("one",[],{...legacy,sessionId:"s"});
+  assert.match(JSON.stringify(retryEmpty.promptMessages),/支线玩家/);
+  delete session.facingIdentity;
+  const wireText=JSON.stringify(opening.promptMessages);
+  assert.match(wireText,/第一人称“我”/);assert.match(wireText,/第二人称“你”/);
+  assert.doesNotMatch(wireText,/使用用户名|沿用本线已有/);
+  assert.ok(wireText.indexOf("保留原来的地点")<wireText.indexOf("【单人剧情】"));
+  for (const body of ["林岸端着杯子进来。", "他把杯子放在你面前。", "我低头看她。", "小木点了点头。",
+    "你小声回答：「好。」", "你笑了笑。", "「我愿意。」你轻声说。", "你：好", "你心里一暖。", "你的手指颤了颤。",
+    "你摇摇头。", "我看见你点了点头。", "你没有回答。", "你接过杯子。"]) {
+    output=body;
+    const n=requests.length;
+    await assert.rejects(run(legacy),engine.StoryTurnError,body);
+    assert.equal(requests.length,n+1);
+  }
+  for(const body of [clean,"我在你身旁坐下。\n「小木，你说，我听着。」","「他怎么说？」我抬头看你。",
+    "我接过你递来的那本书。","我在窗边等你。<summary>小木点头。</summary><story_status>林岸抬手。</story_status>"]){
+    output=body;await run(legacy);
+  }
+  output=multi;
+  const joined=await run(group);
+  assert.match(JSON.stringify(joined.promptMessages),/【多人剧情】/);
+  assert.doesNotMatch(JSON.stringify(joined.promptMessages),/【单人剧情】/);
+  await run({...group,participantIds:["one"]});
+  for(const body of [clean,multi+"\n你小声说：「好。」","他伸手把书递给她。"]){
+    output=body;await assert.rejects(run(group),engine.StoryTurnError);
+  }
+  let seen="";
+  output="我推开门。\n你轻声回答：「好。」\n";
+  reject=(_,cb)=>{ for(const ch of output)cb.onDelta(ch); };
+  await assert.rejects(run({...legacy,onDelta:x=>{seen+=x;}}),engine.StoryTurnError);
+  assert.equal(seen,"我推开门。\n");
+  seen="";output=clean;await run({...legacy,onDelta:x=>{seen+=x;}});assert.equal(seen,clean);
+  reject=undefined;
+  output="我在展厅门口等你。";
   const preview=await engine.previewStoryPromptPayload("one",history,opts);
   const reply=await run();
   assert.deepEqual(preview.messages,reply.promptMessages);
