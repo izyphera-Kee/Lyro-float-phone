@@ -60,13 +60,22 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
     document.dispatchEvent(new Event("float-view-change"));
   },[app,eligible,blocked]);
   useEffect(()=>{
+    // An open manual session also excludes another tab saving a stale copy.
+    // No worker, intervals or input listeners are installed in manual mode.
+    function holdSession(){
+      let release!:()=>void;
+      const live=new Promise<void>(r=>{release=r;});
+      void navigator.locks.request("float-live-v2",{mode:"shared"},()=>live).catch(()=>{});
+      return release;
+    }
     if(!enabled()){
       try{
         if(localStorage.getItem("float.link.manualHint.v5")==="1" && !localStorage.getItem("float.link.parked.v1")){
             const at=Number(localStorage.getItem("float.link.at.v3"));
-            const manual=localStorage.getItem("float.link.manual.v6")==="1";
-            const saved=manual && at>0 && Number.isFinite(at);
-            setBadge({text:"本机可聊 · "+(saved?"上次手动保存 "+receiptTime(at):"手动接续"),color:"#376269"});
+            const direct=localStorage.getItem("float.link.guard.v3")!=="1";
+            const saved=at>0 && Number.isFinite(at);
+            setBadge({text:(direct?"本机直开":"本机可聊")+" · 手动存档"+(saved?" · 上次 "+receiptTime(at):""),color:"#376269"});
+            if(typeof navigator.locks?.request==="function")return holdSession();
           }
       }catch{}
       return;
@@ -75,9 +84,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       setBadge({text:"本机可聊 · 自动保存不可用",color:"#995400"});
       return;
     }
-    let resolve!:()=>void;
-    const live=new Promise<void>(r=>{resolve=r;});
-    void navigator.locks.request("float-live-v2",{mode:"shared"},()=>live).catch(()=>{});
+    const resolve=holdSession();
     let timer=0,deadline=0,last=0,dirty=true,disposed=false,running=false;
     let job:Worker|undefined;
     let settleJob:(()=>void)|undefined;
@@ -153,7 +160,7 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       if(reason){note(reason);refresh();schedule();return;}
       if(!leaving && !recover && Date.now()-last<45000){schedule(45000-(Date.now()-last));return;}
       running=true;
-      let reasonIfFailed="自动保存未确认，请点「立即保存进度」核对。";
+      let reasonIfFailed="自动保存未确认，请点「立即手动存档」核对。";
       try{
         await navigator.locks.request("ai-phone-cloud-backup-v1",{ifAvailable:true},async lock=>{
           if(disposed)return;
@@ -164,11 +171,11 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
           // A lock requested while hiding can arrive after the page resumed.
           // Re-evaluate under foreground rules instead of starting a stale job.
           if(leaving !== document.hidden || active.current.app!==app || active.current.blocked || (!leaving && Date.now()-lastEdit<12000) || blockedBy(leaving,idleComposer()))return;
-          note("上次尝试保存时还未完成。请留在桌面稍候，或点「立即保存进度」。");
+          note("上次尝试保存时还未完成。请留在桌面稍候，或点「立即手动存档」。");
           const pending=Object.keys(localStorage).filter(k=>k.startsWith("ai_phone_"));
           if(recover){earlyUsed=true;recover=false;}
           dirty=false;saving=true;refresh();
-          const w=new Worker("/float-idle.mjs?v=43",{type:"module"});job=w;
+          const w=new Worker("/float-idle.mjs?v=64",{type:"module"});job=w;
           type Result={away?:boolean;failed?:boolean;reason?:string;retry?:boolean;at?:number;omitted?:number;reasons?:Record<string,number>};
           const result=await new Promise<Result>(done=>{
             settleJob=()=>done({retry:true});
@@ -237,6 +244,8 @@ export function FloatAuto({app,eligible,blocked}:{app:string|null;eligible:boole
       left:"50%",transform:"translateX(-50%)",zIndex:40,width:"max-content",maxWidth:"calc(100vw - 20px)",textAlign:"center"}}>
     {badge.retry
       ? <button type="button" style={{...style,pointerEvents:"auto",minHeight:44}} onClick={()=>retry.current?.()}>{content}</button>
-      : <span style={style}>{content}</span>}
+      : <button type="button" aria-label={badge.text+"，打开保存与换机"}
+          style={{...style,pointerEvents:"auto",minHeight:36,cursor:"pointer"}}
+          onClick={()=>{if(!document.querySelector("[data-progress-check]") && !active.current.app && !active.current.blocked)location.replace("/float-link.html");}}>{content}</button>}
   </div>;
 }

@@ -76,11 +76,12 @@ dialog p{white-space:pre-line}
 <button id="auto" role="switch" aria-checked="false">自动保存</button>
 <small id="hint"></small>
 <details id="consent" hidden><summary>开启前请确认</summary>
-<p>空闲时会自动保存。直接关掉 Float 可能来不及保存。换机前可以先点「立即保存进度」。</p>
+<p>开启后，Float 会在空闲和退到后台时尝试保存。换机前请手动存档并等保存成功。</p>
 <p>本站 Netlify 会保留一份加密进度，含聊天、剧情、角色、记忆、朋友圈、部分插件和关联新媒体。会用到流量与存储，接管后尝试清除。请另存完整备份。</p>
-<small>重新打开或切回 Float 时需联网核对。关闭自动保存会撤回本机在站点上保存的进度。</small>
+<small>重新打开或切回 Float 时需联网核对。关闭后保留上次加密存档，暂停另一台手机接续，直到你再次保存。</small>
 <button id="enable" class="primary">同意并开启自动保存</button></details>
-<button id="saveNow" class="primary" hidden>立即保存进度</button>
+<button id="saveNow" class="primary" hidden>立即手动存档</button>
+<button id="pause" hidden>暂停换机，恢复本机直开</button>
 <small id="saveHelp"></small>
 </div>
 <output id="status" aria-live="polite"></output>
@@ -101,7 +102,7 @@ dialog p{white-space:pre-line}
 <div id="directWrap" hidden>
 <small>仅在无法使用普通保存时，才需要直接交接。发出后，本机会变成只读。</small>
 <button id="direct">准备直接交接</button></div>
-<button id="remove" hidden>撤回本站上的手动保存</button>
+<button id="remove" hidden>撤回本站上的接续存档</button>
 <div id="escape" hidden><details><summary>应急选项 · 单独使用本机</summary>
 <small>仅在网络故障或需要抢救本机记录时使用。请先退出另一台手机上的 Float，单独继续可能导致进度不同或后台重复调用。</small>
 <button id="local">我知道了，单独使用本机</button></details></div>
@@ -119,4 +120,4 @@ dialog p{white-space:pre-line}
 </div></main>
 <dialog id="question" aria-labelledby="prompt"><p id="prompt"></p>
 <button class="primary" id="yes"></button><button id="no" autofocus>取消</button></dialog>
-<script type="module" src="/float-ui.mjs?v=62"></script></html>
+<script type="module" src="/float-ui.mjs?v=64"></script></html>

@@ -1,4 +1,4 @@
-import {createPair,channel,checkpoint,prepare,handoff,accept,parked,inspect,recall,clearSaved} from "./float-engine.mjs?v=43";
+import {createPair,channel,checkpoint,prepare,handoff,accept,parked,inspect,recall,clearSaved,pauseHandoff} from "./float-engine.mjs?v=64";
 import {readState,save} from "./float-db.mjs?v=43";
 
 const el=id=>document.getElementById(id);
@@ -71,12 +71,14 @@ function mode(){
   const on=enabled(), auto=el("auto");
   const recovering=!!localStorage.getItem(guard)&&!manualSaved()&&!on;
   const ready=active && !recovering;
+  const guarded=localStorage.getItem(guard)==="1";
+  const direct=ready && !on && !guarded;
   if(owner && !on){try{localStorage.setItem("float.link.manualHint.v5","1");}catch{}}
   el("hero").dataset.state=standby?"waiting":first?"setup":"owner";
-  el("headline").textContent=standby?"本机只读":first?"连接两台手机":preview?"确认换手机？":"本机可以聊天";
+  el("headline").textContent=standby?"本机只读":first?"连接两台手机":preview?"确认换手机？":direct?"本机直开":"保存与换机";
   el("intro").textContent=standby?"只想翻旧记录，点「返回只读桌面」就好。":
     first?"首次配对前，请先在两台手机上导入同一份基础备份。":
-    preview?"交接后，本机将暂时只能看旧记录。":"保存后仍在本机聊。想换手机时，先保存并退出，再去另一台点「在这台继续」。";
+    preview?"交接后，本机将暂时只能看旧记录。":direct?"打开和切回时跳过换机核对。聊天和剧情照常保存在本机。":"换机前，在这里存档并退出，再到另一台点「在这台继续」。";
   el("config").hidden=!pair;
   el("escape").hidden=el("view").hidden=!standby;
   el("back").hidden=standby;
@@ -87,14 +89,18 @@ function mode(){
   el("more").hidden=!standby && el("directWrap").hidden && el("remove").hidden;
   el("privacy").hidden=!ready;
   if(standby)el("consent").hidden=true;
-  el("check").hidden=!pair || !!preview || (owner && !recovering);
-  el("check").classList.toggle("primary",!offer && el("recall").hidden);
+  el("check").hidden=!pair || !!preview || (owner && !recovering && direct);
+  el("check").classList.toggle("primary",!owner && !offer && el("recall").hidden);
   el("check").textContent=first && !standby?"准备首次交接":"刷新进度";
   auto.textContent="自动保存 · "+(on?"开":"关");
   auto.setAttribute("aria-checked",String(on));
-  el("hint").textContent=on?"回到 Float 后，空闲时自动保存。":"需要保存时，点下方按钮就好。";
+  el("hint").textContent=on?"空闲或退到后台时尝试保存。关闭后保留上次存档，暂停换机。":
+    direct?"只在你手动存档时上传。":"仅手动存档。另一台可以接续，打开时仍要核对。";
   el("saveNow").hidden=!ready || !el("consent").hidden;
-  el("saveHelp").textContent=on?"手动保存时，请等保存时间更新再退出。":"保存后重新打开 Float 需联网核对进度。";
+  el("pause").hidden=on || !guarded || !ready || !el("consent").hidden;
+  el("saveHelp").textContent=on?"等保存时间更新后再退出。":
+    direct?"手动存档后，另一台就能接续，本机恢复联网核对。自动保存仍然关闭。":
+    "只用这台时，暂停换机可跳过启动核对，保留已存进度。";
   if(ready && !capable()){
     el("more").open=true;
     el("directWrap").hidden=false;el("more").hidden=false;
@@ -103,7 +109,7 @@ function mode(){
   if(owner && el("error").textContent){
     el("hero").dataset.state="error";
     el("headline").textContent="请先核对进度";
-    el("intro").textContent="请保留两台手机的记录，联网后刷新进度。";
+    el("intro").textContent=!on && guarded && manualSaved()?"自动保存已关，本机直开尚未确认。联网后刷新进度，再点「暂停换机」。":"请保留两台手机的记录，联网后刷新进度。";
     el("back").textContent="返回 Float";
     el("check").hidden=false;
     el("controls").hidden=true;
@@ -208,17 +214,40 @@ async function withdraw(){
   pair=await readState();
   if(!waiting() && !await clearSaved(pair,link))localStorage.setItem(parked,"1");
   unguard();clearReceipt();
-  progress(waiting()?"进度已在另一台，请刷新。":"已改为手动保存，本机记录保留。");
+  progress(waiting()?"进度已在另一台，请刷新。":"已撤回接续存档，本机记录保留。");
 }
 act("remove",async()=>{
-  if(waiting() || enabled() || !localStorage.getItem(guard))return;
+  if(waiting() || enabled() || (!manualSaved() && !localStorage.getItem(guard)))return;
   if(await ask("撤回本站上的进度？本机记录会保留。","撤回保存"))await withdraw();
 });
+// The manual flag must precede the guard: a bare guard is reserved for
+// recovery of an interrupted explicit withdrawal. Fail closed on every error.
+async function pause(){
+  if(!pair?.seq || waiting() || preview || offer)return;
+  localStorage.setItem(manual,"1");
+  localStorage.setItem(guard,"1");
+  localStorage.removeItem(pref);
+  el("consent").hidden=true;
+  progress("已停止自动保存，正在确认本机直开…");
+  const current=await readState();
+  if(!current || current.device!==pair.device || current.seq!==pair.seq || waiting())
+    throw Error("本机状态有变化，请刷新进度。");
+  pair=current;
+  link=await channel(pair.secret);
+  if(!await pauseHandoff(pair,link)){
+    localStorage.setItem(parked,"1");
+    progress("另一台已接手，请刷新进度。");return;
+  }
+  // No earlier offer can now be accepted. A new save arms the guard first.
+  localStorage.removeItem(guard);
+  if(!localStorage.getItem("float.link.error.v3"))localStorage.removeItem("float.link.note.v4");
+  progress("已开启本机直开。换机前请手动存档。");
+}
+act("pause",pause);
 el("auto").onclick=async()=>{
   if(!pair?.seq || busy || waiting())return;
   if(enabled()){
-    if(await ask("关闭后会撤回本站上的接续进度。本机记录会保留，之后可手动保存。","改为手动保存"))run(withdraw);
-    return;
+    return run(pause);
   }
   if(!capable())return;
   el("consent").hidden=!el("consent").hidden;
@@ -228,7 +257,7 @@ el("enable").onclick=()=>{
   if(!pair?.seq || el("consent").hidden || waiting())return;
   localStorage.setItem(pref,"1");
   unguard();
-  el("consent").hidden=true;mode();
+  el("consent").hidden=true;progress("已开启自动保存。回到 Float 后，首次保存成功即可换机。");mode();
 };
 function summary(keys){
   const counts=new Map();
@@ -284,7 +313,7 @@ async function check(action="peek"){
     localStorage.setItem(parked,"1");
     el("recall").hidden=!(s.head.stage==="offer" && pair.undo?.id===s.head.id);
     progress(s.head.stage==="offer"?"已发出。请在另一台打开接续页，点「在这台继续」。":
-      s.head.stage==="receiving"?"另一台正在接收，请在那台完成接收。":"还没看到新的保存。请在另一台点「立即保存进度」，再回来刷新。");
+      s.head.stage==="receiving"?"另一台正在接收，请在那台完成接收。":"请在使用中的手机点「立即手动存档」，再回来刷新。");
     return;
   }
   if(s.mode==="send"){
@@ -323,8 +352,8 @@ act("saveNow",async()=>{
     if(!pair?.seq || waiting() || auto!==enabled())throw Error("使用状态已改变，请重新打开接续页。");
     link=await channel(pair.secret);
     if(!auto){
-      localStorage.setItem(guard,"1");
       localStorage.setItem(manual,"1");
+      localStorage.setItem(guard,"1");
     }
     const result=await checkpoint(pair,link,k=>localStorage.getItem(k)!==null,()=>!document.hidden);
     if(result.away){
@@ -338,7 +367,7 @@ act("saveNow",async()=>{
     localStorage.setItem("float.link.counts.v4",JSON.stringify(result.reasons||{}));
     localStorage.removeItem("float.link.error.v3");
     localStorage.removeItem("float.link.note.v4");
-    progress("已核对成功，可以返回 Float。");
+    progress(auto?"已存档，可以返回 Float。":"手动存档成功，自动保存仍关闭。");
 
   };
   try{
@@ -369,7 +398,7 @@ act("recall",async()=>{
 });
 function resume(){
   if(!pair?.seq || busy || preview || offer || document.hidden || el("config").open || el("question").open)return;
-  if(waiting() || enabled() || manualSaved())run(async()=>{
+  if(waiting() || enabled() || localStorage.getItem(guard)==="1")run(async()=>{
     await check("peek");
     if(!waiting())progress("");
   });
@@ -387,8 +416,7 @@ run(async()=>{
     if(!document.hidden)await check("peek");
   }else if(localStorage.getItem(guard) && !manualSaved() && !enabled()){
     await withdraw();
-  }else if(pair.seq && (enabled()||manualSaved()) && !document.hidden){
-    await check("peek");
-    if(!waiting())progress("");
   }
+  // Local controls should not wait behind a network read. Every save,
+  // pause, withdrawal and return to a guarded phone checks ownership.
 });

@@ -164,7 +164,7 @@ export async function handoff(pair,link,state,progress,auto=false) {
   await link.commit(head,state.rev);
   if(!auto){
     delete pair.saved;delete pair.staged;
-    await clean(link,state.head?.snap);
+    await clean(link,state.head?.snap ?? state.head?.held);
   }
   pair.index=state.index;pair.seq=head.seq;delete pair.pending;
   await save(pair);
@@ -201,20 +201,34 @@ export async function recall(pair,link){
 async function clean(link,snap){
   if(snap)await Promise.allSettled(Array.from({length:snap.parts},(_,i)=>link.release(snap.id+"-"+i)));
 }
+// Only a ready head with a visible snap can be taken by the peer. Move
+// that pointer out of reach without deleting the encrypted parts. Even an
+// empty head must advance its revision to fence any late in-flight upload.
+export async function pauseHandoff(pair,link){
+  const state=await inspect(pair,link);
+  if(state.mode!=="send")return false;
+  const head=state.head;
+  if(!pair.seq || head?.stage!=="ready" || !head.from || head.to!==pair.device || head.seq!==pair.seq)
+    throw Error("请先核对当前手机。");
+  const {snap,...rest}=head;
+  if(snap)rest.held=snap;
+  await link.commit(rest,state.rev);
+  return true;
+}
 export async function clearSaved(pair,link){
   const s=await inspect(pair,link);
   if(s.mode!=="send")return false;
-  const {snap,...rest}=s.head;
+  const {snap,held,...rest}=s.head;
   // Fence a save whose acknowledgement was lost before switching to manual.
   await link.commit(rest,s.rev);
   delete pair.saved;delete pair.staged;await save(pair);
-  await clean(link,snap);
+  await clean(link,snap ?? held);
   return true;
 }
 export async function checkpoint(pair,link,pending,active=()=>true){
   const state=await inspect(pair,link);
   if(state.mode!=="send")return {away:true};
-  const head=state.head,old=head?.snap;
+  const head=state.head,old=head?.snap ?? head?.held;
   if(!pair.seq || head?.stage!=="ready" || head.to!==pair.device || !head.from)
     throw Error("请先完成首次手动接续。");
   const guard=()=>{if(!active())throw Error("paused");};
@@ -249,7 +263,9 @@ export async function checkpoint(pair,link,pending,active=()=>true){
   }catch(err){
     await clean(link,{id:snap.id,parts:sent});throw err;
   }
-  try{await link.commit({...head,snap},state.rev);}
+  const next={...head,snap};
+  delete next.held;
+  try{await link.commit(next,state.rev);}
   catch(err){
     // Only a definite conditional-write rejection proves this data isn't referenced.
     if(!same && err.message==="另一台刚更新了进度，请重新检查。")await clean(link,snap);
