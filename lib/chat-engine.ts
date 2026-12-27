@@ -2059,6 +2059,7 @@ export async function buildChatPromptMessages(
         && (options?.forceEnableTools === true || presetIncludesToolsMacro(preset, resolvedAppId, effectiveAppTags));
     const usesNativeActions = Boolean(toolsEnabled && nativeToolProtocolForConfig(config));
     const timeline = await loadNativeTimelineAsync(character.id, {
+        chatAccountId: session.chatAccountId || null,
         appId: resolvedAppId as import("./settings-types").ContentAppId,
         userName: userIdentity?.name,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,

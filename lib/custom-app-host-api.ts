@@ -2441,10 +2441,13 @@ export function readCustomAppShortTermMemory(app: InstalledCustomApp, record: Re
   const characterId = cleanText(record.characterId, 160);
   if (!characterId) throw new Error("memory.readShortTerm 缺少 characterId。");
   const limit = Math.max(1, Math.min(200, Number(record.limit ?? 50) || 50));
-  const session = findReadableSession(record);
-  const history = session ? loadChatMessages(session.id).slice(-limit) : [];
-  const context = prepareShortTermContext(characterId, `custom_app:${app.id}`, { history });
-  const items = context.unifiedRecentItems.slice(-limit).map(item => ({
+  // Direct messages are already filtered timeline events. A second history copy
+  // wastes the limit and can re-introduce hidden or unrelated session messages.
+  const context = prepareShortTermContext(characterId, `custom_app:${app.id}`, {
+    chatAccountId: loadChatScope().chatAccountId,
+  });
+  const recent = context.unifiedRecentItems.slice(-limit);
+  const items = recent.map(item => ({
     kind: item.kind,
     timestamp: item.timestamp,
     ...(item.kind === "event"
@@ -2452,8 +2455,8 @@ export function readCustomAppShortTermMemory(app: InstalledCustomApp, record: Re
       : { historyIndex: item.historyIndex }),
   }));
   return {
-    text: context.recentBlocks.map(block => block.content).filter(Boolean).join("\n\n"),
-    blocks: context.recentBlocks.map(block => ({ tag: block.tag, content: block.content })),
+    text: recent.map(item => item.kind === "event" ? item.text : "").filter(Boolean).join("\n\n"),
+    blocks: recent.flatMap(item => item.kind === "event" ? [{ tag: item.sourceTag, content: item.text }] : []),
     items,
   };
 }

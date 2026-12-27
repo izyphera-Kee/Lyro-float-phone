@@ -16,6 +16,7 @@ import { previewMessagesForApi, sendLLMRequest, sendLLMRequestPreferStream, send
 import { loadMemoryConfig } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
 import { formatCoreMemories, formatLongTermMemories } from "./memory-injector";
+import { loadChatScope } from "./chat-scope-storage";
 import { loadNativeTimelineAsync, prepareShortTermContext } from "./short-term-assembler";
 import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from "./calendar-storage";
 import { getWeekStartIso } from "./calendar-utils";
@@ -420,10 +421,11 @@ async function buildStoryPromptMessages(
   const openingText = openingSnapshot ? (await import("./opening-recent-memory")).openingRecentMemoryText(openingSnapshot, characterId) : "";
   const timeAware = globalSettings?.timeAware !== false;
   const afterTimestamp = storyMemory?.inheritRecentMemory === false ? storyMemory.startedAt : undefined;
+  const { chatAccountId } = loadChatScope();
   const prepareContext = async (id: string, userName: string) => {
-    const timeline = await loadNativeTimelineAsync(id, { appId: "story", userName, afterTimestamp, timeAware, signal });
+    const timeline = await loadNativeTimelineAsync(id, { appId: "story", chatAccountId, userName, afterTimestamp, timeAware, signal });
     throwIfAborted(signal);
-    return prepareShortTermContext(id, "story", { userName, history: historyMessages, afterTimestamp, timeAware, timeline,
+    return prepareShortTermContext(id, "story", { chatAccountId, userName, history: historyMessages, afterTimestamp, timeAware, timeline,
       tokenBudget: 24_000, preserveLatestHistory: true });
   };
   const context = independent

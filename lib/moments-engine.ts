@@ -37,7 +37,7 @@ import {
     loadWorldBooks,
     loadRegexes,
 } from "./settings-storage";
-import { resolveChatScopeUserIdentity } from "./chat-scope-storage";
+import { loadChatScope, resolveChatScopeUserIdentity } from "./chat-scope-storage";
 import type { PresetConfig, ApiConfig } from "./settings-types";
 import { loadMemoryConfig, incrementEventCounter } from "./memory-storage";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
@@ -172,7 +172,38 @@ type AssemblerResult = {
     apiConfig: ApiConfig | null;
     preset: PresetConfig | null;
     character: Character;
+    stillCurrent: () => boolean;
 };
+
+// Compare only this author's enabled, visible scene. Never store a second history.
+function sceneStamp(items: AssemblerInput["unifiedRecentItems"]) {
+    const seen = new Map<string, number>();
+    return JSON.stringify([...(items ?? [])].reverse().filter(item => {
+        if (item.kind !== "event" || !["chat","story","custom_app","moments","facing"].includes(item.sourceApp)) return false;
+        const n = seen.get(item.sourceTag) ?? 0;
+        seen.set(item.sourceTag, n + 1);
+        return n < 3;
+    }));
+}
+
+// A narrow local veto for a contradictory, immediate departure. Do not
+// treat a later plan as an action, or a reply to an old post as a new scene.
+function contradictsLiveScene(items: AssemblerInput["unifiedRecentItems"], post: string) {
+    const lines = [...(items ?? [])].reverse().filter(item => item.kind === "event"
+        && (item.sourceTag === "recent_chat" || item.sourceApp === "story")
+        && Date.parse(item.timestamp) >= Date.now() - 20 * 60000).slice(0, 4);
+    for (const line of lines) {
+        if (line.kind !== "event") continue;
+        const body = line.text.slice(-240);
+        if (/取消|改期|已(?:经)?.{0,12}(?:完了|好了|送到|到家)|喝完了|送到了|结束了|不用了/.test(body)) return false;
+        if (/如果|假如|昨天|明天|原本|计划|打算|[?？]$/.test(body)) continue;
+        if (!/(?:正在|这就|我正|正给|正要|刚刚).{0,18}(?:倒.{0,6}[水茶]|洗碗|做饭|推门进|开会|上课|排练)|端着.{0,6}(?:杯|碗|茶|水)/.test(body)) continue;
+        return post.replace(/“[^”]*”|「[^」]*」/g, "").split(/[。！!？?；\n]/).some(t =>
+            !/等.{0,10}(?:完|后|好)|稍后|晚点|明天|今晚|晚上|计划|刚才|如果|本来|取消|不去|不出门|不用|没出门/.test(t)
+            && /(?:^|[，,、 ])(?:我)?(?:现在|这就|马上|刚刚|已经|刚)(?:就|要|得|准备|在|正|又|已经){0,3}(?:出门|出发|到达|抵达|赶往|动身|赴约|到机场|去赶车)/.test(t));
+    }
+    return false;
+}
 
 function buildMomentsBilingualInstruction(enabled: boolean, customPrompt?: string): string {
     return resolveBilingualPrompt(enabled, customPrompt, DEFAULT_MOMENTS_BILINGUAL_PROMPT);
@@ -219,17 +250,23 @@ async function resolveAssemblerInput(
         .filter(Boolean) as typeof allRegexes;
 
     // 6. Resolve user identity via binding cascade
+    const { chatAccountId, worldId, userIdentityId } = loadChatScope();
+    const sameScope = () => {
+        const scope = loadChatScope();
+        return scope.chatAccountId === chatAccountId && scope.worldId === worldId && scope.userIdentityId === userIdentityId;
+    };
     const userIdentity = resolveChatScopeUserIdentity(characterId, "chat");
 
     // 7. Load long-term memories (NPC doesn't share the character's memory)
     let coreMemories = "";
     let longTermMemories = "";
     const memConfig = loadMemoryConfig();
-    if (task !== "npc") {
+    const isNPC = task === "npc" || task === "npc_reply";
+    if (!isNPC) {
         try {
             const coreResultsPromise = retrieveCoreMemoriesForPrompt(characterId, memConfig);
             // Use native timeline as retrieval context (same cross-app data as short-term memory)
-            const { wbActivationContext: recentCtx } = prepareShortTermContext(characterId, "moments");
+            const { wbActivationContext: recentCtx } = prepareShortTermContext(characterId, "moments", { chatAccountId });
             const [coreResults, results] = await Promise.all([
                 coreResultsPromise,
                 recentCtx.trim()
@@ -259,8 +296,14 @@ async function resolveAssemblerInput(
     );
 
     // 9. Build AssemblerInput — unified short-term context
-    const isNPC = task === "npc" || task === "npc_reply";
-    const { recentBlocks, wbActivationContext, unifiedRecentItems } = prepareShortTermContext(characterId, "moments");
+    if (!sameScope()) return null;
+    const readScene = () => prepareShortTermContext(characterId, "moments", { chatAccountId });
+    // NPCs receive the visible post snapshot separately. They do not inherit the author's private timeline.
+    const { recentBlocks, wbActivationContext, unifiedRecentItems } = isNPC
+        ? { recentBlocks: [], wbActivationContext: "", unifiedRecentItems: [] }
+        : readScene();
+    const before = sceneStamp(unifiedRecentItems);
+    const stillCurrent = () => sameScope() && (isNPC || before === sceneStamp(readScene().unifiedRecentItems));
 
     // Calendar schedule (NPC doesn't get character's schedule)
     const scheduleSummary = isNPC ? undefined : buildCalendarScheduleMarker("character", characterId, getWeekStartIso(new Date()));
@@ -286,7 +329,7 @@ async function resolveAssemblerInput(
         customStickerExample: getCustomStickerExample(characterId),
     };
 
-    return { input, apiConfig, preset, character };
+    return { input, apiConfig, preset, character, stillCurrent };
 }
 
 // ── AI Post Generation ──
@@ -324,16 +367,17 @@ async function triggerAIPost(characterId: string): Promise<void> {
             input.appTags,
             input.userIdentity?.name,
         );
-        if (!responseText) return;
+        if (!responseText || !resolved.stillCurrent()) return;
 
-        // Extract cross-engine actions before moments-specific parsing
+        // Reject stale/contradictory posts before side effects, with no paid retry.
         const { cleanText: postText, actions } = parseActionTags(responseText);
+        const parsed = parseMomentPostResponse(postText, input.userIdentity?.name, character.name);
+        if (parsed && llmMessages.some(m => m._debugMeta?.marker === "scene_continuity")
+            && contradictsLiveScene(input.unifiedRecentItems, parsed.content ?? "")) return;
         if (actions.length > 0) {
             dispatchActions(actions, { characterId, sourceEngine: "moments" })
                 .catch(err => console.warn("[Moments] Action dispatch failed:", err));
         }
-
-        const parsed = parseMomentPostResponse(postText, input.userIdentity?.name, character.name);
         if (!parsed) return;
 
         // 内容去重：生图前先判重，命中直接丢弃（防止同一内容经多路径重复入库）
@@ -772,7 +816,7 @@ async function generateAIComment(post: MomentPost, character: Character): Promis
         input.appTags,
         input.userIdentity?.name,
     );
-    if (!responseText) return false;
+    if (!responseText || !resolved.stillCurrent()) return false;
 
     // Extract cross-engine actions before comment-specific parsing
     const { cleanText: commentText, actions } = parseActionTags(responseText);
@@ -978,7 +1022,7 @@ async function triggerCharacterReply(
         input.appTags,
         input.userIdentity?.name,
     );
-    if (!responseText) return false;
+    if (!responseText || !resolved.stillCurrent()) return false;
 
     // Extract cross-engine actions before reply-specific parsing
     const { cleanText: replyText, actions } = parseActionTags(responseText);

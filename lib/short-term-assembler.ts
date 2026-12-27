@@ -210,7 +210,7 @@ function* assembleNativeTimeline(
         const messages = loadChatMessages(gs.id);
         for (const msg of messages) {
             if (++processedMessages % 100 === 0) yield;
-            if (msg.isRetracted) continue;
+            if (msg.isRetracted || msg.status === "failed" || msg.status === "rejected" || msg.status === "sending") continue;
             if (isPromptHiddenChatMessage(msg)) continue;
             if (options?.afterTimestamp && msg.createdAt <= options.afterTimestamp) continue;
 
@@ -305,7 +305,7 @@ function* assembleNativeTimeline(
         const messages = loadChatMessages(session.id);
         for (const msg of messages) {
             if (++processedMessages % 100 === 0) yield;
-            if (msg.isRetracted) continue;
+            if (msg.isRetracted || msg.status === "failed" || msg.status === "rejected" || msg.status === "sending") continue;
             if (isPromptHiddenChatMessage(msg)) continue;
             if (msg.mediaData?.personalNoteReactionId && isNativeMemorySourceDeleted(characterId, {
                 sourceApp: "diary", id: noteReactionMemoryId(msg.mediaData.personalNoteReactionId),
@@ -1091,7 +1091,7 @@ export function prepareShortTermContext(
         appId: appId as import("./settings-types").ContentAppId,
         excludeOfflineSessionId: options?.excludeOfflineSessionId,
         excludeFacingMeetingId: options?.excludeFacingMeetingId,
-        chatAccountId: undefined,
+        chatAccountId: options?.chatAccountId,
         excludeChatSessionId: options?.excludeChatSessionId ?? (appId === "chat" && !options?.includeDirectChatEntries ? options?.history?.[0]?.sessionId : undefined),
         afterTimestamp: options?.afterTimestamp,
         timeAware,
@@ -1101,6 +1101,10 @@ export function prepareShortTermContext(
     const memConfig = loadMemoryConfig();
     timeline = filterTimelineByAllowedSources(mergeShortMemoryEntries(characterId, timeline, false, options?.afterTimestamp), memConfig.shortTermAllowedSources);
 
+    // A supplied asynchronous timeline and manual edits must respect the same account.
+    if (options?.chatAccountId !== undefined) {
+        timeline = timeline.filter(e => e.sourceApp !== "chat" || (e.chatAccountId || null) === options.chatAccountId);
+    }
     // Activation context: full timeline for keyword matching (not truncated)
     const wbActivationContext = timeline.slice(-10).map(e => e.content).join("\n");
     const configuredBudget = memConfig.shortTermTokenBudget;
@@ -1268,6 +1272,57 @@ export function prepareShortTermContext(
 
     pool.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
 
+    // Keep a small window per live source. A popular post's new likes must not
+    // push the entire current conversation out of a short budget. Never re-read
+    // excluded rows, change their order, or store the clipped prompt in the DB.
+    const live = appId === "moments" || appId === "chat" || appId === "story" || appId.startsWith("custom_app:");
+    if (live && budget > 0 && pool.reduce((n, x) => n + x.tokens, 0) > budget) {
+        const counts = new Map<string, number>();
+        const keep = new Set<PoolItem>();
+        let room = budget;
+        const reserve = (item: PoolItem, max: number) => {
+            if (item.kind === "entry" && item.tokens > max && max >= 24) {
+                const meta = entryMeta.get(item.entryId)!;
+                const body = meta.entry.content;
+                let size = Math.min(body.length - 1, max * 3);
+                while (size >= 12) {
+                    const text = body.slice(0, Math.ceil(size / 2)) + " … " + body.slice(-Math.floor(size / 2));
+                    const cost = estimateTokens(text) + 4;
+                    if (cost <= max) {
+                        meta.entry = { ...meta.entry, content: text };
+                        item.tokens = cost;
+                        break;
+                    }
+                    size = Math.floor(size * 0.75);
+                }
+            }
+            if (item.tokens <= max) { keep.add(item); room -= item.tokens; }
+        };
+        // Keep the latest actual input ahead of any source reservation.
+        const last = [...pool].reverse().find(x => x.kind === "history");
+        if (last) reserve(last, room);
+        for (let i = pool.length - 1; i >= 0 && room > 0; --i) {
+            const item = pool[i];
+            if (item.kind !== "entry") continue;
+            const e = entryMeta.get(item.entryId)!.entry;
+            const key = e.sourceApp === "chat" ? e.sourceDetail : e.sourceApp;
+            if (!key || !["direct","story","moments","custom_app","facing"].includes(key)) continue;
+            const count = counts.get(key) ?? 0;
+            if (count >= (key === "direct" ? 3 : 1)) continue;
+            counts.set(key, count + 1);
+            const cap = Math.min(room, Math.max(24, Math.floor(budget / 7)));
+            // Reserve only recent signals. Older events can still use remaining space.
+            if (Date.parse(item.timestamp) >= Date.now() - 86400000) reserve(item, cap);
+        }
+        for (let i = pool.length - 1; i >= 0; --i) {
+            const item = pool[i];
+            if (!keep.has(item) && (item.tokens <= room || i === pool.length - 1)) reserve(item, room);
+        }
+        let written = 0;
+        for (const item of pool) if (keep.has(item)) pool[written++] = item;
+        pool.length = written;
+    }
+
     // Truncate from oldest until within budget
     let total = pool.reduce((sum, p) => sum + p.tokens, 0);
     let startIdx = 0;
@@ -1303,7 +1358,7 @@ export function prepareShortTermContext(
     for (const r of raw) {
         const surviving = r.entries.filter(e => survivingEntryIds.has(getNativeTimelineEntryKey(e)));
         if (surviving.length === 0) continue;
-        recentBlocks.push({ tag: r.tag, content: surviving.map(e => e.content).join("\n\n") });
+        recentBlocks.push({ tag: r.tag, content: surviving.map(e => entryMeta.get(getNativeTimelineEntryKey(e))!.entry.content).join("\n\n") });
     }
 
     // History-style apps use an empty wrapper block around the real history turns.
