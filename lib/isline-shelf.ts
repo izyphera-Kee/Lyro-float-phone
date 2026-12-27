@@ -6,7 +6,7 @@ export function shelf96(){
  const random=()=>"ISB1-"+hex(crypto.getRandomValues(new Uint8Array(32)).buffer)
  const valid=(code:string)=>/^ISB1-[0-9a-f]{64}$/.test(code)
  const proof=(code:string)=>hash("proof/1/"+code)
- async function call(code:string,op:string,fields:Record<string,unknown>={}):Promise<{rev:number,at:number,box?:string}>{
+ async function call(code:string,op:string,fields:Record<string,unknown>={}):Promise<{rev:number,at:number,box?:string,twoWay?:boolean,pending?:string}>{
   if(!valid(code))throw Error("code")
   const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),25000)
   try{
