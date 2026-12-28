@@ -1,3 +1,4 @@
+import { StoryTransportError, looksLikeServiceReply } from "./story-transport";
 import { storyRequest, storyRoutes, storyVoice, storyTurnIssue } from "./story-compat";
 import { loadShownImageDataUrl, STORY_REFERENCE_IMAGE_CONTEXT, formatStoryImageInput } from "./shown-image";
 import { loadCharacters } from "./character-storage";
@@ -269,7 +270,9 @@ function storyCast(id: string, history: StoryMessage[], options?: Pick<StoryGene
   return { group, ids: group ? ids : [id], session };
 }
 
-export class StoryTurnError extends Error { }
+export class StoryTurnError extends Error {
+  constructor(message: string, readonly fragment = "") { super(message); }
+}
 
 export async function generateStoryCompletion(
   characterId: string,
@@ -362,7 +365,8 @@ export async function generateStoryCompletion(
         const onRequestStart = () => options?.onProgress?.(correction ? "正在整理剧情" : route === apiConfig ? "等待接口回复" : "正在使用备用线路 · " + route.defaultModel);
         // Keep the successful transport for corrections, even if streaming
         // was rejected on the first pass. A correction gets one network call.
-        const requestOptions = { onRequestStart, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal };
+        const onStoryProgress = (phase: string) => options?.onProgress?.(correction ? "重写中 · " + phase : phase);
+        const requestOptions = { onRequestStart, onStoryProgress, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal };
         const meta = { characterName: character.name };
         const plain = () => sendLLMRequest(route, preset, sent, regexes, meta, requestOptions);
         if (plainRoute === route) {
@@ -371,7 +375,6 @@ export async function generateStoryCompletion(
           try {
             const streamed = await sendLLMStreamRequest(route, preset, sent, regexes, meta, requestOptions, {
               onReasoningDelta: () => {
-                if (!receivedReasoning && !receivedDelta && options?.globalSettings?.streamingEnabled) options.onProgress?.("已收到推理，等待正文");
                 receivedReasoning = true;
               },
               onDelta: (text) => {
@@ -388,17 +391,35 @@ export async function generateStoryCompletion(
         }
         break;
       } catch (error) {
+        throwIfAborted(options?.signal);
+        if (error instanceof StoryTransportError) {
+          // Only show plain prose from before the first auxiliary block.
+          const fragment = error.fragment.split(/<|\x60\x60\x60|\[内心\]|\[状态栏\]/, 1)[0].trim();
+          throw new StoryTurnError(error.message, inspect(fragment) ? "" : fragment);
+        }
         // Retry only an actual HTTP rejection before any output, never a
         // timeout, SSE error, interrupted generation or user cancellation.
         if (correction || receivedDelta || receivedReasoning || options?.signal?.aborted || route === routes.at(-1)
-          || !(error instanceof ChatEngineError) || ![429, 503].includes(error.httpStatus ?? 0)) throw error;
+          || !(error instanceof ChatEngineError) || ![429, 503].includes(error.httpStatus ?? 0)) {
+          if (!(error instanceof ChatEngineError)) throw error;
+          const status = error.httpStatus;
+          const reason = status === 429 ? "接口限流（429），请稍后再试。"
+            : status === 503 ? "接口暂不可用（503）。"
+            : status === 413 ? "本轮输入超过接口容量（413）。"
+            : status ? "接口请求失败（HTTP " + status + "）。"
+            : /没有解析到|empty content/.test(error.message) ? "接口未返回可读正文。"
+            : /Network Error/i.test(error.message) ? "连接失败或接口未返回有效数据。"
+            : "接口未能完成回复。";
+          throw new StoryTurnError(reason);
+        }
       }
     }
     throwIfAborted(options?.signal);
     const storyText = stripStoryIllustrationBlock(rawOutput)
       .replace(/<(\/?)story[-_](status|theater)\s*>/gi, (_, end, tag) => "<" + end + "story_" + tag.toLowerCase() + ">");
     const visible = stripContextExcludedTags(storyText, omitted);
-    if (!visible.trim()) throw new ChatEngineError("没有收到剧情正文，请重试。");
+    if (!visible.trim()) throw new StoryTurnError("没有收到剧情正文，请重试。");
+    if (looksLikeServiceReply(visible)) throw new StoryTurnError("疑似接口说明，未写入剧情。", visible);
     if (inspect(visible)) {
       if (correction) throw new StoryTurnError("重写后仍替你写了对白，原剧情已保留。");
       stream = "";
