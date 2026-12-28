@@ -23,7 +23,7 @@ import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from
 import { getWeekStartIso } from "./calendar-utils";
 import { parseStoryResponse } from "./story-parser";
 import { STORY_PARSER_VERSION } from "./story-parser";
-import { loadStorySessions, loadStoryMessages, replaceStoryMessages, resolveActiveStorySchemes, type StoryCharacterSettings, type StoryGlobalSettings, type StoryIllustration, type StoryMessage } from "./story-storage";
+import { loadStoryGlobalSettings, loadStorySessions, loadStoryMessages, replaceStoryMessages, resolveActiveStorySchemes, type StoryCharacterSettings, type StoryGlobalSettings, type StoryIllustration, type StoryMessage } from "./story-storage";
 import { buildStoryIllustrationMessages, readStoryIllustration, storyIllustrationSettingsForRound, stripStoryIllustrationBlock } from "./story-illustration";
 import type { ChatMessage } from "./chat-storage";
 import { MacroEngine } from "./macro-engine";
@@ -270,6 +270,8 @@ function storyCast(id: string, history: StoryMessage[], options?: Pick<StoryGene
   return { group, ids: group ? ids : [id], session };
 }
 
+const RESUME_SCENE = "RESUME SCENE.\n\nReturn to the last established fictional moment.\nContinue from the player's latest contribution,\npreserving character voice, narrative perspective,\nphysical continuity and emotional development.\n\nWrite the next scene directly in natural\nSimplified Chinese, without repeating the opening\nor adding editorial commentary.";
+
 export class StoryTurnError extends Error {
   constructor(message: string, readonly fragment = "") { super(message); }
 }
@@ -323,7 +325,7 @@ export async function generateStoryCompletion(
     if (held || !delta.includes("\n")) return;
     const end = stream.lastIndexOf("\n") + 1;
     const block = stream.slice(shown, end);
-    if (/<[a-z]/i.test(block) || inspect(block)) { held = true; return; }
+    if (/<[a-z]/i.test(block) || looksLikeServiceReply(block) || inspect(block)) { held = true; return; }
     shown = end;
     options.onDelta(block);
   };
@@ -332,15 +334,33 @@ export async function generateStoryCompletion(
   // Keep the route and saved story turns, but refresh permitted live chat
   // before the one correction. The rejected draft never enters history.
   const attempt = async (correction?: string): Promise<StoryGenerationResult> => {
+    const resume = correction === RESUME_SCENE;
+    const retryRefusal = async (fragment = ""): Promise<StoryGenerationResult> => {
+      throwIfAborted(options?.signal);
+      const skipped = options?.globalSettings?.retryRefusalOnce === false || loadStoryGlobalSettings().retryRefusalOnce === false;
+      if (correction || skipped) throw new StoryTurnError(
+        correction ? "重写后接口仍明确拒绝或未给出剧情，已停止，原剧情保留。" : "接口明确拒绝或返回了说明，未写入剧情。", fragment);
+      stream = ""; shown = 0; held = false;
+      options?.onDiscardDraft?.();
+      throwIfAborted(options?.signal);
+      options?.onProgress?.("正在接回剧情 · 1/1");
+      return attempt(RESUME_SCENE);
+    };
     let messages = llmMessages;
     if (correction) {
       const independent = options?.storyMemory?.independent ?? sourceSession?.independentStory;
-      if (!independent) {
-        const active = loadChatScope();
-        if (active.chatAccountId !== scope.chatAccountId || active.worldId !== scope.worldId || active.userIdentityId !== scope.userIdentityId) {
-          throw new StoryTurnError("聊天身份已切换，已停止本轮重写。");
+      if (!independent || resume) {
+        const checkScope = () => {
+          const active = loadChatScope();
+          if (active.chatAccountId !== scope.chatAccountId || active.worldId !== scope.worldId || active.userIdentityId !== scope.userIdentityId) {
+            throw new StoryTurnError("聊天身份已切换，已停止本轮重写。");
+          }
+        };
+        checkScope();
+        if (!independent) {
+          messages = await prepareMessages();
+          checkScope();
         }
-        messages = await prepareMessages();
       }
       // The user may have changed endpoints while the draft was streaming.
       // Do not send the refreshed context to a stale route or a new one.
@@ -351,6 +371,7 @@ export async function generateStoryCompletion(
         return !live || live.baseUrl !== route.baseUrl || live.defaultModel !== route.defaultModel
           || live.provider !== route.provider || live.apiKey !== route.apiKey;
       })) throw new StoryTurnError("剧情线路已切换，已停止重写，原剧情已保留。");
+      if (resume && loadStoryGlobalSettings().retryRefusalOnce === false) throw new StoryTurnError("自动重试已关闭。");
       messages = [...messages, rule(correction)];
     }
     let sent = messages;
@@ -362,10 +383,10 @@ export async function generateStoryCompletion(
       let receivedDelta = false;
       let receivedReasoning = false;
       try {
-        const onRequestStart = () => options?.onProgress?.(correction ? "正在整理剧情" : route === apiConfig ? "等待接口回复" : "正在使用备用线路 · " + route.defaultModel);
+        const onRequestStart = () => options?.onProgress?.(resume ? "正在接回剧情 · 1/1" : correction ? "正在整理剧情" : route === apiConfig ? "等待接口回复" : "正在使用备用线路 · " + route.defaultModel);
         // Keep the successful transport for corrections, even if streaming
         // was rejected on the first pass. A correction gets one network call.
-        const onStoryProgress = (phase: string) => options?.onProgress?.(correction ? "重写中 · " + phase : phase);
+        const onStoryProgress = (phase: string) => options?.onProgress?.(resume ? "接回剧情 · " + phase : correction ? "重写中 · " + phase : phase);
         const requestOptions = { onRequestStart, onStoryProgress, skipOutputRegex: true, includeReasoning: true, appId: "story", appTags: ["story"], signal: options?.signal };
         const meta = { characterName: character.name };
         const plain = () => sendLLMRequest(route, preset, sent, regexes, meta, requestOptions);
@@ -393,6 +414,7 @@ export async function generateStoryCompletion(
       } catch (error) {
         throwIfAborted(options?.signal);
         if (error instanceof StoryTransportError) {
+          if (error.modelRefusal) return retryRefusal();
           // Only show plain prose from before the first auxiliary block.
           const fragment = error.fragment.split(/<|\x60\x60\x60|\[内心\]|\[状态栏\]/, 1)[0].trim();
           throw new StoryTurnError(error.message, inspect(fragment) ? "" : fragment);
@@ -419,7 +441,7 @@ export async function generateStoryCompletion(
       .replace(/<(\/?)story[-_](status|theater)\s*>/gi, (_, end, tag) => "<" + end + "story_" + tag.toLowerCase() + ">");
     const visible = stripContextExcludedTags(storyText, omitted);
     if (!visible.trim()) throw new StoryTurnError("没有收到剧情正文，请重试。");
-    if (looksLikeServiceReply(visible)) throw new StoryTurnError("疑似接口说明，未写入剧情。", visible);
+    if (looksLikeServiceReply(visible)) return retryRefusal(visible);
     if (inspect(visible)) {
       if (correction) throw new StoryTurnError("重写后仍替你写了对白，原剧情已保留。");
       stream = "";
