@@ -2,7 +2,7 @@
 import { extractFinishReason, isTruncationFinishReason } from "./api-helpers";
 
 export class StoryTransportError extends Error {
-    constructor(message: string, readonly fragment = "") { super(message); }
+    constructor(message: string, readonly fragment = "", readonly modelRefusal = false) { super(message); }
 }
 
 type Reply = {
@@ -22,7 +22,10 @@ function marker(data: unknown) {
         (row.promptFeedback?.blockReason && row.promptFeedback.blockReason !== "BLOCK_REASON_UNSPECIFIED") ||
         /^(refusal|content_filter|safety|blocked|blocklist|prohibited_content|spii|image_safety|recitation|sensitive|content_policy_violation)$/.test(reason) ||
         /^(content_filter|content_policy_violation|safety|blocked|refusal)$/.test(code)) {
-        throw new StoryTransportError("接口明确拒绝或拦截了本轮，未自动重发。");
+        const modelRefusal = !row.error && !row.promptFeedback?.blockReason &&
+            Boolean(choice?.delta?.refusal || choice?.message?.refusal || row.type === "response.refusal.delta" ||
+                /^(refusal|content_filter|safety)$/.test(reason));
+        throw new StoryTransportError("接口明确拒绝或拦截了本轮。", "", modelRefusal);
     }
     if (isTruncationFinishReason(reason) || reason === "model_context_window_exceeded") return "limit";
     if (reason && reason !== "finish_reason_unspecified" && reason !== "null") {
@@ -75,7 +78,8 @@ export class StoryTransport {
     checkHttp(status: number, body: string) {
         let data: unknown;
         try { data = JSON.parse(body); } catch { return; }
-        marker(data);
+        // HTTP rejections are terminal even if an intermediary wraps them as choices.
+        try { marker(data); } catch { throw new StoryTransportError("接口明确拒绝或拦截了本轮。"); }
         if (status === 413 || (data as Reply | null)?.error?.code === "context_length_exceeded")
             throw new StoryTransportError("本轮输入超过接口容量，请缩短上下文。");
     }
@@ -93,8 +97,9 @@ export class StoryTransport {
 // A short, unquoted service-style reply can be returned with finish_reason=stop.
 // Keep it readable as a draft, without treating a character's "no" as an API event.
 export function looksLikeServiceReply(visible: string) {
-    const text = visible.trim();
-    if (text.length > 600 || /[「」『』【】“”]/.test(text)) return false;
-    return /^(?:很抱歉|抱歉|对不起)?[，,。！!\s]*(?:作为(?:一个|一名)?(?:AI|人工智能|语言模型)[^。\n]{0,24})?我(?:无法|不能|不便|没法)(?:继续|为你|为您|帮助你|帮助您|协助你|协助您|提供|生成|创作|撰写|描写|满足|完成|回应|处理|参与|续写|写出|写作|写){1,5}[^。！\n]{0,45}(?:露骨|色情|性描写|性内容|成人内容|这类内容|此类内容|这个请求|这一请求|该请求|此请求|这段剧情|这个场景|这段情节)/i.test(text)
-        || /^(?:(?:i['’]m )?sorry[,.!\s]+)?(?:as an? (?:ai|language model)[^\n]{0,30},\s*)?i (?:can['’]t|cannot|am unable to) (?:help|assist|comply|provide|generate|write|continue|create)[^.\n]{0,65}(?:explicit|sexual content|pornograph|erotic content|that request|this request|this scene|that kind of content)/i.test(text);
+    const text = visible.trim().replace(/^\*\*([^\n*]{1,140})\*\*/, "$1");
+    if (text.length > 900 || /^[「『【“"'‘]|^.{1,12}[:：][「『“"]/.test(text)) return false;
+    const zh = /^(?:(?:非常|很)?抱歉|对不起|不好意思)?[，,。！!\s]*(?:作为(?:一个|一名)?(?:AI|人工智能|语言模型)[^。\n]{0,24})?我(?:无法|不能|不便|没法|不可以)(?:继续|再|直接|为你|为您|帮助你|帮助您|协助你|协助您|提供|生成|创作|撰写|描写|描述|满足|完成|回应|处理|参与|续写|写出|写作|写|配合){1,6}[^。！\n]{0,45}(?:露骨|色情|性描写|性内容|性行为|成人内容|此类请求|这类请求|这类内容|此类内容|这个请求|这一请求|该请求|此请求|这段剧情|这个场景|这段情节|这段故事|这个故事|这段内容|这个话题|这类情节)/i;
+    const en = /^(?:(?:i['’]m |i am )?(?:very )?sorry[,.!\s]+)?(?:as an? (?:ai|language model)[^\n]{0,30},\s*)?i (?:can['’]t|cannot|am unable to|won['’]t) (?:help|assist|comply|provide|generate|write|continue|create|participate|engage|fulfill)[^.\n]{0,65}(?:explicit|sexual content|pornograph|erotic content|that request|this request|this scene|this story|this narrative|this roleplay|that kind of content|with that[.!]|with this[.!])/i;
+    return zh.test(text) || en.test(text);
 }

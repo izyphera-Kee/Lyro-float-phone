@@ -47,6 +47,7 @@ export type StoryGlobalSettings = {
   interruptProactiveDuringStory: boolean;
   /** 生成过程中实时显示正文增量；默认关闭，避免不支持 SSE 的旧接口受影响。 */
   streamingEnabled: boolean;
+  retryRefusalOnce?: boolean;
   /** 每轮明确注入当前日期时间，并让历史消息按时间语义参与判断。 */
   timeAware: boolean;
   illustration?: StoryIllustrationSettings;
@@ -83,6 +84,7 @@ registerKvMigration(STORY_GLOBAL_SETTINGS_KEY);
 const DEFAULT_STORY_GLOBAL_SETTINGS: StoryGlobalSettings = {
   interruptProactiveDuringStory: false,
   streamingEnabled: false,
+  retryRefusalOnce: true,
   timeAware: true,
 };
 
@@ -92,6 +94,7 @@ export function loadStoryGlobalSettings(): StoryGlobalSettings {
     return {
       interruptProactiveDuringStory: parsed.interruptProactiveDuringStory === true,
       streamingEnabled: parsed.streamingEnabled === true,
+      retryRefusalOnce: parsed.retryRefusalOnce !== false,
       timeAware: parsed.timeAware !== false,
       illustration: normalizeStoryIllustration(parsed.illustration),
     };
@@ -104,6 +107,7 @@ export function saveStoryGlobalSettings(settings: StoryGlobalSettings): void {
   const normalized: StoryGlobalSettings = {
     interruptProactiveDuringStory: settings.interruptProactiveDuringStory === true,
     streamingEnabled: settings.streamingEnabled === true,
+    retryRefusalOnce: settings.retryRefusalOnce !== false,
     timeAware: settings.timeAware !== false,
     illustration: normalizeStoryIllustration(settings.illustration),
   };

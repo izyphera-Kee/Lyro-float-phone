@@ -475,7 +475,7 @@ const StoryComposer = memo(function StoryComposer({
   quickInputOptions: string[];
   quickInputCursor: "left" | "middle" | "right";
   shortcuts: {
-    streaming: boolean; timeAware: boolean;
+    streaming: boolean; timeAware: boolean; retryOnce: boolean; onRetryOnce: () => void;
     onStreaming: () => void; onTimeAware: () => void; onCatalog: () => void;
     statusId: string; theaterId: string;
     toggleStatus: () => void; toggleTheater: () => void;
@@ -742,6 +742,7 @@ const StoryComposer = memo(function StoryComposer({
       {shortcutsOpen && <div className="story-composer-shortcuts" ref={shortcutsRef} role="group" aria-label="剧情快捷操作">
         <button type="button" onClick={reconnect}>恢复键盘</button>
         <StoryShortcutSwitch label="通用流式输出" checked={shortcuts.streaming} onToggle={shortcuts.onStreaming} />
+        <StoryShortcutSwitch label="拒绝后重试一次" checked={shortcuts.retryOnce} onToggle={shortcuts.onRetryOnce} />
         <StoryShortcutSwitch label="时间感知" checked={shortcuts.timeAware} onToggle={shortcuts.onTimeAware} />
         <StoryShortcutSwitch label="状态栏" checked={!!shortcuts.statusId} disabled={!shortcuts.status.length && !shortcuts.statusId} onToggle={shortcuts.toggleStatus} />
         <StoryShortcutSwitch label="小剧场" checked={!!shortcuts.theaterId} disabled={!shortcuts.theater.length && !shortcuts.theaterId} onToggle={shortcuts.toggleTheater} />
@@ -2056,7 +2057,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
         markGenerating(sessionId, false);
       }
     });
-  }, [activeCharacterId, activeSessionId, currentSession?.autoStartPrompt, ready, storyGlobalSettings.streamingEnabled, storyGlobalSettings.timeAware]);
+  }, [activeCharacterId, activeSessionId, currentSession?.autoStartPrompt, ready, storyGlobalSettings.streamingEnabled, storyGlobalSettings.retryRefusalOnce, storyGlobalSettings.timeAware]);
 
   function appendFloatingStoryTrace(
     title: string,
@@ -2988,6 +2989,8 @@ export function StoryApp({ onClose }: StoryAppProps) {
         quickInputCursor={quickInputCursor}
         shortcuts={{
           streaming: storyGlobalSettings.streamingEnabled,
+          retryOnce: storyGlobalSettings.retryRefusalOnce !== false,
+          onRetryOnce: () => updateStoryGlobal({ ...storyGlobalSettings, retryRefusalOnce: storyGlobalSettings.retryRefusalOnce === false }),
           timeAware: storyGlobalSettings.timeAware,
           onStreaming: () => updateStoryGlobal({ ...storyGlobalSettings, streamingEnabled: !storyGlobalSettings.streamingEnabled }),
           onTimeAware: () => updateStoryGlobal({ ...storyGlobalSettings, timeAware: !storyGlobalSettings.timeAware }),
