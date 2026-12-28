@@ -1,3 +1,4 @@
+import { StoryTransport } from "./story-transport";
 // lib/chat-engine.ts
 
 import { createSseJsonParser } from "./sse-json";
@@ -110,8 +111,13 @@ export class ChatEngineError extends Error {
 /** Retry only an explicit stream-compatibility rejection, never a network or timeout failure. */
 export function shouldFallbackFromStreamError(error: unknown): boolean {
     const message = error instanceof Error ? error.message : String(error);
-    return /API Stream Error (?:405|406|415|501):/i.test(message)
-        || (/API Stream Error (?:400|422):/i.test(message) && /stream|sse|流式/i.test(message));
+    const match = /^API Stream Error (400|405|406|415|422|501):([\s\S]*)$/i.exec(message);
+    if (!match) return false;
+    if (!["400", "422"].includes(match[1])) return true;
+    // The prefix itself contains "Stream". Inspect only the provider's reason.
+    const detail = match[2];
+    return /(?:\bstream(?:ing)?\b|\bsse\b|event-stream|流式)/i.test(detail)
+        && /unsupported|not (?:supported|allowed|implemented|available|permitted)|does(?:n't| not) support|unknown (?:field|parameter)|unrecognized|must be (?:false|disabled)|only supports? non[- ]?stream|不支持|禁用|不允许/i.test(detail);
 }
 
 const LLM_IMAGE_MAX_SIDE = 512;
@@ -773,6 +779,7 @@ async function readSseStream(
     providerKind: ChatCompletionStreamResult["providerKind"],
     callbacks?: ChatCompletionStreamCallbacks,
     stripTimestamps = true,
+    story?: StoryTransport,
 ): Promise<{ content: string; rawResponse: string; usage?: ApiUsage }> {
     if (!response.body) throw new ChatEngineError("流式响应没有 body。");
     const reader = response.body.getReader();
@@ -794,11 +801,13 @@ async function readSseStream(
     const handleParsed = async (parsed: unknown) => {
         const record = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
         if (record.error) {
+            story?.observe(record);
             const detail = typeof record.error === "string" ? record.error : JSON.stringify(record.error);
             throw new ChatEngineError(`API Stream Error: ${detail}`);
         }
         usage = mergeUsage(usage, parsed);
         const parts = parseProviderStreamDelta(providerKind, parsed);
+        if (story?.observe(record, parts.content, parts.reasoning)) streamFinished = true;
         if (parts.reasoning) {
             await callbacks?.onReasoningDelta?.(parts.reasoning);
         }
@@ -811,7 +820,7 @@ async function readSseStream(
         }
         if (record.type === "message_stop") streamFinished = true;
         // Native Gemini ends with finishReason; some gateways keep HTTP open.
-        if (providerKind === "gemini" && Array.isArray(record.candidates)
+        if (!story && providerKind === "gemini" && Array.isArray(record.candidates)
             && record.candidates.some((item: { finishReason?: string }) => Boolean(item.finishReason))) streamFinished = true;
     };
     const handleEvent = async (eventText: string) => {
@@ -843,6 +852,7 @@ async function readSseStream(
     for (const parsed of sseParser.flush()) {
         await handleParsed(parsed);
     }
+    if (story && !streamFinished) story.incomplete();
     const finalContent = contentStripper.flush();
     if (finalContent) {
         content += finalContent;
@@ -867,6 +877,7 @@ export async function sendLLMStreamRequest(
         /** 不剥幻觉时间戳：流式增量原样直出（不扣尾巴），落库文本与流出的一字不差 */
         skipTimestampStrip?: boolean;
         onRequestStart?: () => void;
+        onStoryProgress?: (phase: string) => void;
         includeReasoning?: boolean;
         appId?: string;
         appTags?: string[];
@@ -891,6 +902,7 @@ export async function sendLLMStreamRequest(
     const request = buildProviderRequest(config, effectivePreset, requestMessages, { stream: true });
     publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
     const llmAbort = new AbortController();
+    const story = options?.onStoryProgress ? new StoryTransport(llmAbort, options.onStoryProgress) : undefined;
     const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
@@ -899,6 +911,7 @@ export async function sendLLMStreamRequest(
         const response = await fetchLlmPayload(request, { signal: llmAbort.signal });
         if (!response.ok) {
             const errorText = await response.text();
+            story?.checkHttp(response.status, errorText);
             throw new ChatEngineError(`API Stream Error ${response.status}: ${errorText}`, response.status);
         }
         // 流式路径收集思维链原文：readSseStream 只通过 onReasoningDelta 回调透传，
@@ -918,15 +931,18 @@ export async function sendLLMStreamRequest(
         if (/application\/json/i.test(response.headers.get("content-type") || "")) {
             // Some gateways ignore stream:true and return a complete JSON reply.
             // Consume that reply instead of paying for a second generation.
+            story?.connected(false);
             const data = await response.json();
             const parsed = parseProviderResponse(request.providerKind, data);
+            story?.observe(data, parsed.content);
             usage = extractUsage(data) ?? parsed.usage;
             streamedContent = parsed.content || "";
             rawResponse = JSON.stringify(data);
             if (parsed.reasoning) await streamLogCallbacks.onReasoningDelta?.(parsed.reasoning);
             if (streamedContent) await streamLogCallbacks.onDelta?.(streamedContent);
         } else {
-            ({ content: streamedContent, rawResponse, usage } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip));
+            story?.connected(true);
+            ({ content: streamedContent, rawResponse, usage } = await readSseStream(response, request.providerKind, streamLogCallbacks, !options?.skipTimestampStrip, story));
         }
         if (!streamedContent.trim()) {
             throw new ChatEngineError("流式响应没有解析到文本增量。");
@@ -936,6 +952,7 @@ export async function sendLLMStreamRequest(
         if (options?.includeReasoning && streamedReasoning) {
             rawOutput = `<think>\n${streamedReasoning}\n</think>\n\n${rawOutput}`;
         }
+        story?.dispose();
         rawOutput = await applyChatPluginLlmResponse(rawOutput, pluginPurpose, options?.debugSessionId);
 
         // Store API log entry — mirror sendLLMRequest so streaming calls also show up
@@ -968,6 +985,7 @@ export async function sendLLMStreamRequest(
         }
         return { content: rawOutput, rawResponse, providerKind: request.providerKind };
     } catch (error: unknown) {
+        story?.failure(error, options?.signal);
         if (error instanceof DOMException && (error as DOMException).name === "AbortError") {
             if (options?.signal?.aborted) throw error;
             throw new ChatEngineError("AI 流式回复超时（500秒），请重试。");
@@ -981,6 +999,7 @@ export async function sendLLMStreamRequest(
         })).sort((a, b) => b.bytes - a.bytes)[0];
         throw new ChatEngineError(`Stream Network Error connecting to AI Provider: ${detail}\n请求诊断：provider=${config.provider}, model=${config.defaultModel}, app=${options?.appId ?? "chat"}, messages=${request.messagesForLog.length}, bodyBytes=${bodyBytes}, estimatedTokens=${Math.ceil(bodyBytes / 3)}, largestMessageBytes=${largest?.bytes ?? 0}, largestRole=${largest?.role ?? ""}, largestIndex=${largest?.index ?? -1}, largestSource=${largest?.marker ?? ""}`);
     } finally {
+        story?.dispose();
         clearTimeout(llmTimeout);
         detachExternalAbort();
     }
@@ -1042,6 +1061,7 @@ export async function sendLLMRequest(
         skipOutputRegex?: boolean;
         includeReasoning?: boolean;
         onRequestStart?: () => void;
+        onStoryProgress?: (phase: string) => void;
         /** 供调用方捕获模型思维链（reasoning）内容，不影响返回文本 */
         onReasoning?: (text: string) => void;
         appId?: string;
@@ -1090,6 +1110,7 @@ export async function sendLLMRequest(
     console.log("[ChatEngine] Request:", requestDebugInfo);
 
     const llmAbort = new AbortController();
+    const story = options?.onStoryProgress ? new StoryTransport(llmAbort, options.onStoryProgress) : undefined;
     const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
@@ -1099,11 +1120,14 @@ export async function sendLLMRequest(
 
         if (!response.ok) {
             const errorText = await response.text();
+            story?.checkHttp(response.status, errorText);
             throw new ChatEngineError(`API Error ${response.status}: ${errorText}`, response.status);
         }
 
+        story?.connected(false);
         const data = await response.json();
         const parsed = parseProviderResponse(request.providerKind, data);
+        story?.observe(data, parsed.content);
         let rawOutput = parsed.content || "";
 
         if (parsed.reasoning) {
@@ -1118,6 +1142,7 @@ export async function sendLLMRequest(
             }
         }
 
+        story?.dispose();
         rawOutput = await applyChatPluginLlmResponse(rawOutput, pluginPurpose, options?.debugSessionId);
 
         if (!rawOutput && parsed.toolCalls.length === 0) {
@@ -1164,6 +1189,7 @@ export async function sendLLMRequest(
             protectedText => applyOutputRegex(protectedText, regexes, { macroEngine, activeTags }),
         );
     } catch (error: unknown) {
+        story?.failure(error, options?.signal);
         if (error instanceof DOMException && (error as DOMException).name === "AbortError") {
             throw new ChatEngineError("AI 回复超时（500秒），请重试。");
         }
@@ -1173,6 +1199,7 @@ export async function sendLLMRequest(
             `Network Error connecting to AI Provider: ${detail}\n请求诊断：provider=${requestDebugInfo.provider}, model=${requestDebugInfo.model}, app=${requestDebugInfo.appId}, messages=${requestDebugInfo.messageCount}, bodySize=${requestDebugInfo.bodySize}, bodyBytes=${requestDebugInfo.bodyBytes}, estimatedTokens=${requestDebugInfo.bodyTokenEstimate}, largestMessage=${requestDebugInfo.largestMessageSize}, largestMessageBytes=${requestDebugInfo.largestMessageBytes}, largestRole=${requestDebugInfo.largestMessageRole}, largestIndex=${requestDebugInfo.largestMessageIndex}, largestSource=${requestDebugInfo.largestMessageSource}`,
         );
     } finally {
+        story?.dispose();
         clearTimeout(llmTimeout);
         detachExternalAbort();
     }

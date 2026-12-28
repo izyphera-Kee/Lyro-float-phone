@@ -966,8 +966,20 @@ export function StoryApp({ onClose }: StoryAppProps) {
     [messages],
   );
 
+  // Session-local only. Never persist API notices as world events or dialogue.
+  const [issues, setIssues] = useState<Record<string, StoryTurnError>>({});
+  const issue = issues[activeSessionId];
+  const dismissIssue = useCallback((id: string) => {
+    setIssues(prev => {
+      if (!prev[id]) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  }, []);
   const [progressBySession, setProgressBySession] = useState<Record<string, string>>({});
   const markGenerating = useCallback((sessionId: string, on: boolean) => {
+    if (on) dismissIssue(sessionId);
     setProgressBySession(prev => {
       const next = { ...prev };
       if (on) next[sessionId] = "准备剧情资料";
@@ -980,7 +992,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       if (on) next.add(sessionId); else next.delete(sessionId);
       return next;
     });
-  }, []);
+  }, [dismissIssue]);
 
   const appendStoryStreamDelta = useCallback((sessionId: string, delta: string) => {
     streamAccumulatorRef.current.set(sessionId, (streamAccumulatorRef.current.get(sessionId) || "") + delta);
@@ -1936,7 +1948,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     } catch (error) {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
       if (error instanceof StoryTurnError) {
-        if (activeSessionIdRef.current === sessionId) showVoiceNotice(error.message);
+        setIssues(prev => ({ ...prev, [sessionId]: error }));
         return;
       }
       const errText = error instanceof Error ? error.message : "剧情生成失败，请稍后再试。";
@@ -2031,7 +2043,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     }).catch((error) => {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
       if (error instanceof StoryTurnError) {
-        if (activeSessionIdRef.current === sessionId) showVoiceNotice(error.message);
+        setIssues(prev => ({ ...prev, [sessionId]: error }));
         return;
       }
       const text = error instanceof Error ? error.message : "剧情自动开场失败，请点击续写重试。";
@@ -2500,7 +2512,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     } catch (error) {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
       if (error instanceof StoryTurnError) {
-        if (activeSessionIdRef.current === sessionId) showVoiceNotice(error.message);
+        setIssues(prev => ({ ...prev, [sessionId]: error }));
         return;
       }
       const errText = error instanceof Error ? error.message : "重试失败，请稍后再试。";
@@ -2889,6 +2901,19 @@ export function StoryApp({ onClose }: StoryAppProps) {
                 })}
               </>
             )}
+            {!isGenerating && issue ? (
+              <div key={activeSessionId} role="status" style={{ margin: "12px 16px", fontSize: "0.88em", lineHeight: 1.65, overflowWrap: "anywhere" }}>
+                {issue.message}
+                <button type="button" onClick={() => dismissIssue(activeSessionId)} style={{ marginLeft: 12, textDecoration: "underline" }}>收起</button>
+                {issue.fragment && (
+                  <details>
+                    <summary>查看临时片段 · 下次生成前可复制</summary>
+                    <div style={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{issue.fragment}</div>
+                    <button type="button" onClick={() => handleStoryCopy(issue.fragment)}>复制片段</button>
+                  </details>
+                )}
+              </div>
+            ) : null}
             {isGenerating && activeStreamingText ? (
               <article className="story-row story-streaming-row" data-role="assistant" {...storyMessageAppearanceAttributes(uiPrefs, "assistant")} aria-live="polite">
                 <div className="story-msg-head">
