@@ -27,7 +27,9 @@ import { RealityBridgeApp } from "@/components/reality-bridge-app";
 import { REALITY_BRIDGE_APP_EVENT_NAME, REALITY_BRIDGE_DATA_EVENT } from "@/lib/reality-bridge/types";
 import { DiaryApp } from "@/components/diary/diary-app";
 import { XiaohongshuApp } from "@/components/xiaohongshu/xiaohongshu-app";
+import { AppBoundary } from "@/components/app-boundary";
 import { StoryApp } from "@/components/story/story-app";
+import type { PhoneModule } from "@/components/story/story-floating-phone-window";
 import { FacingApp } from "@/components/facing/facing-app";
 import { VnApp } from "@/components/vn/vn-app";
 import ReadingApp from "@/components/reading/reading-app";
@@ -1909,7 +1911,7 @@ export function DesktopShell({ initialThemeProfile, initialThemeAssets }: Deskto
           hydrateKvDb(),
           hydrateChatStorage(),
           hydrateSettingsDb(),
-          hydrateStoryStorage(),
+          hydrateStoryStorage().catch(() => setNotice("剧情存档暂时未读到，打开剧情时会重试。")),
           hydrateMomentsStorage(),
           hydrateVnStorage(),
           hydrateDwellingStorage(),
@@ -4182,6 +4184,35 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
       return null;
     }
 
+    return renderPhoneApp(activeApp);
+  }
+
+  // Reuse the actual apps, permissions and current store. A second DesktopShell
+  // would also start another set of timers, synchronizers and background jobs.
+  function storyPhoneModules(): PhoneModule[] {
+    const ids: DesktopIconId[] = [
+      "chat", "favorites", "diary", "music", "calendar", "reading", "shopping", "xiaohongshu",
+      "game", "dwelling", "checkphone", "interview_magazine", "cocreate", "mixology", "qa",
+      "mapmode", "vnmode", "facing", "resources", "resource_hub", "realitybridge",
+      ...customApps.map(app => toCustomAppIconId(app.id)),
+    ];
+    return ids.map(id => ({
+      id, label: getDesktopIconMeta(id)?.label || "应用", icon: renderFolderMini(id),
+      render: (onClose, visible) => renderPhoneApp(id, { onClose, visible }),
+    }));
+  }
+
+  function renderPhoneApp(activeApp: DesktopIconId, embedded?: { onClose: () => void; visible: boolean }) {
+    const close = embedded?.onClose ?? (() => setActiveApp(null));
+    // The full-screen shell keeps these apps alive until an outstanding job
+    // finishes. Never mount a competing writer on the same store.
+    if (embedded && ((activeApp === "shopping" && shoppingMounted)
+      || (activeApp === "xiaohongshu" && xiaohongshuMounted)
+      || (activeApp === "dwelling" && dwellingMounted))) {
+      return <div className="phone-app-failure" role="status">应用还在后台处理，完成后会自动打开。
+        <button type="button" onClick={close}>回到小窗桌面</button>
+      </div>;
+    }
     const customApp = getCustomAppForIcon(activeApp);
     if (customApp) {
       return (
@@ -4191,12 +4222,12 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
           appId={customApp.id}
           appVersion={customApp.version}
           manifestId={customApp.manifest?.id}
-          onClose={() => closeCustomAppRunner(customApp)}
+          onClose={embedded?.onClose ?? (() => closeCustomAppRunner(customApp))}
         >
           <CustomAppRunner
             app={customApp}
-            launchContext={customAppLaunchContext?.appId === customApp.id ? customAppLaunchContext.context : null}
-            onClose={() => closeCustomAppRunner(customApp)}
+            launchContext={!embedded && customAppLaunchContext?.appId === customApp.id ? customAppLaunchContext.context : null}
+            onClose={embedded?.onClose ?? (() => closeCustomAppRunner(customApp))}
             onNotice={setNotice}
           />
         </CustomAppForegroundBoundary>
@@ -4218,7 +4249,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     }
 
     if (activeApp === "favorites") {
-      return <FavoritesApp onClose={() => setActiveApp(null)} />;
+      return <FavoritesApp onClose={close} />;
     }
 
     if (activeApp === "theme") {
@@ -4227,7 +4258,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
           draft={draftTheme}
           onDraftChange={setDraftTheme}
           onApply={applyTheme}
-          onClose={() => setActiveApp(null)}
+          onClose={close}
           onNotice={setNotice}
           widgets={widgets}
           onWidgetsChange={handleWidgetsChange}
@@ -4242,7 +4273,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     if (activeApp === "characters") {
       return (
         <PhoneCharacterApp
-          onClose={() => setActiveApp(null)}
+          onClose={close}
           onNotice={setNotice}
         />
       );
@@ -4251,7 +4282,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     if (activeApp === "settings") {
       return (
         <PhoneSettingsApp
-          onClose={() => setActiveApp(null)}
+          onClose={close}
           onNotice={setNotice}
         />
       );
@@ -4260,77 +4291,77 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     if (activeApp === "resources") {
       return (
         <PhoneResourcesApp
-          onClose={() => setActiveApp(null)}
+          onClose={close}
           onNotice={setNotice}
-          initialPage={resourcesInitialPage}
+          initialPage={embedded ? "main" : resourcesInitialPage}
         />
       );
     }
 
     if (activeApp === "music") {
-      return <MusicApp onClose={() => setActiveApp(null)} />;
+      return <MusicApp onClose={close} />;
     }
 
     if (activeApp === "calendar") {
-      return <PhoneCalendarApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
+      return <PhoneCalendarApp onClose={close} onNotice={setNotice} />;
     }
     if (activeApp === "realitybridge") {
-      return <RealityBridgeApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
+      return <RealityBridgeApp onClose={close} onNotice={setNotice} />;
     }
     if (activeApp === "qa") {
       return (
-        <ChatPluginPageBoundary page="工坊" onClose={() => setActiveApp(null)}>
-          <PhoneQaApp onClose={() => setActiveApp(null)} onNotice={setNotice} />
+        <ChatPluginPageBoundary page="工坊" onClose={close}>
+          <PhoneQaApp onClose={close} onNotice={setNotice} />
         </ChatPluginPageBoundary>
       );
     }
     if (activeApp === "resource_hub") {
-      return <ResourceHubApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
+      return <ResourceHubApp onClose={close} onNotice={setNotice} />;
     }
 
     if (activeApp === "diary") {
-      return <DiaryApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
+      return <DiaryApp onClose={close} onNotice={setNotice} />;
     }
 
     if (activeApp === "xiaohongshu") {
-      return null;
+      return embedded ? <XiaohongshuApp onClose={close} visible={embedded.visible} onNotice={setNotice} /> : null;
     }
 
     if (activeApp === "story") {
-      return <StoryApp onClose={closeStoryApp} />;
+      return <StoryApp onClose={closeStoryApp} phoneModules={storyPhoneModules()} />;
     }
 
     if (activeApp === "facing") {
-      return <FacingApp onClose={() => setActiveApp(null)} initialMeetingId={facingInitMeetingId} onLaunchConsumed={()=>setFacingInitMeetingId(null)} />;
+      return <FacingApp onClose={close} initialMeetingId={embedded ? null : facingInitMeetingId} onLaunchConsumed={() => { if (!embedded) setFacingInitMeetingId(null); }} />;
     }
 
     if (activeApp === "vnmode") {
-      return <VnApp onClose={() => setActiveApp(null)} />;
+      return <VnApp onClose={close} />;
     }
 
     if (activeApp === "reading") {
-      return <ReadingApp onClose={() => setActiveApp(null)} />;
+      return <ReadingApp onClose={close} />;
     }
 
     if (activeApp === "mapmode") {
-      return <MapApp onClose={() => setActiveApp(null)} />;
+      return <MapApp onClose={close} />;
     }
 
     if (activeApp === "dwelling") {
       // DwellingApp is rendered separately (kept alive) — see below
-      return null;
+      return embedded ? <DwellingApp onClose={close} visible={embedded.visible} /> : null;
     }
 
     if (activeApp === "checkphone") {
-      return <CheckPhoneApp onClose={() => setActiveApp(null)} />;
+      return <CheckPhoneApp onClose={close} />;
     }
 
     if (activeApp === "shopping") {
-      return null;
+      return embedded ? <ShoppingApp onClose={close} visible={embedded.visible} /> : null;
     }
 
     if (activeApp === "game") {
-      return <GameHubApp onClose={() => setActiveApp(null)} />;
+      return <GameHubApp onClose={close} />;
     }
 
     const mixSessionId = activeApp ? mixSessionIdFromIconId(activeApp) : null;
@@ -4344,7 +4375,7 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
         return sessionId ? [sessionId] : [];
       });
       return <MixologyApp key={activeApp} initialSessionId={mixSessionId}
-        shortcutIds={shortcutIds} onToggleSessionShortcut={toggleMixSessionShortcut} onClose={() => setActiveApp(null)} />;
+        shortcutIds={shortcutIds} onToggleSessionShortcut={toggleMixSessionShortcut} onClose={close} />;
     }
 
     if (activeApp === "appmarket") {
@@ -4366,11 +4397,11 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
     }
 
     if (activeApp === "interview_magazine") {
-      return <InterviewMagazineApp onClose={() => setActiveApp(null)} />;
+      return <InterviewMagazineApp onClose={close} />;
     }
 
     if (activeApp === "cocreate") {
-      return <CoCreateApp onClose={() => setActiveApp(null)} onNotice={setNotice} />;
+      return <CoCreateApp onClose={close} onNotice={setNotice} />;
     }
 
     return activeApp in ICONS
@@ -4952,7 +4983,9 @@ html,body{margin:0;padding:0;width:100%;height:100%;background:#121110;color:rgb
                 ) : (
                   <>
                     <section className="phone-app-pane" style={activeApp === "dwelling" || activeApp === "xiaohongshu" || activeApp === "shopping" ? { display: "none" } : undefined}>
-                      {renderAppBody()}
+                      <AppBoundary key={activeApp} onHome={() => setActiveApp(null)}>
+                        {renderAppBody()}
+                      </AppBoundary>
                     </section>
                     {/* DwellingApp stays mounted while generating — auto-unmounts when idle */}
                     {dwellingMounted && (

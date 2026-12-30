@@ -2,8 +2,8 @@
 
 import { ShownImage } from "@/components/ui/shown-image";
 import { storeShownImage, formatStoryImageInput } from "@/lib/shown-image";
-import { stripStoryIllustrationBlock } from "@/lib/story-illustration";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { createStoryLiveText } from "@/lib/story-live-text";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import {
   BookmarkIcon,
@@ -124,8 +124,7 @@ import { MomentsFeed } from "@/components/chat/moments-feed";
 import { PhoneChatApp } from "@/components/chat/phone-chat-app";
 import { useMascotScene } from "@/components/mascot/use-mascot-scene";
 import { StoryFloatingPhoneButton } from "./story-floating-phone-button";
-import { StoryFloatingPhoneWindow } from "./story-floating-phone-window";
-import { useOverlayViewport } from "@/components/use-overlay-viewport";
+import { StoryFloatingPhoneWindow, type PhoneModule } from "./story-floating-phone-window";
 import { GiftPickerModal } from "@/components/chat/gift-picker-modal";
 import { TransferTargetModal } from "@/components/chat/transfer-target-modal";
 import { LocationInputModal, PhotoInputModal, RedPacketModal, VoiceRecordModal } from "@/components/chat/rich-input-modals";
@@ -146,6 +145,7 @@ import {
 } from "@/lib/tts-service";
 
 type StoryAppProps = {
+  phoneModules: PhoneModule[];
   onClose: () => void;
 };
 
@@ -388,17 +388,30 @@ const STORY_INITIAL_LOAD = 10;
 const STORY_LOAD_MORE_COUNT = 10;
 
 function StoryGeneratingIndicator({
+  live, sessionId,
   characterName,
   avatar,
   appearancePrefs,
   status,
 }: {
+  live: ReturnType<typeof createStoryLiveText>;
+  sessionId: string;
   appearancePrefs: StoryAppearancePrefs;
   characterName: string;
   avatar?: string;
   status: string;
 }) {
 
+  const text = useSyncExternalStore(live.subscribe, () => live.read(sessionId), () => "");
+  if (text) return (
+    <article className="story-row story-streaming-row" data-role="assistant" {...storyMessageAppearanceAttributes(appearancePrefs, "assistant")} aria-live="polite">
+      <div className="story-msg-head">
+        <div className="story-avatar-wrap"><Avatar cssSized src={avatar || undefined} name={characterName} size="md" /></div>
+        <div className="story-msg-meta"><span className="story-msg-name">{characterName}</span><span className="story-msg-time">正在输出</span></div>
+      </div>
+      <div className="story-bubble-wrap"><div className="story-bubble"><div className="story-streaming-text">{text}<span className="story-streaming-cursor" aria-hidden="true" /></div></div></div>
+    </article>
+  );
   return (
     <article className="story-row" data-role="assistant" {...storyMessageAppearanceAttributes(appearancePrefs, "assistant")}>
       <div className="story-msg-head">
@@ -759,9 +772,11 @@ const StoryComposer = memo(function StoryComposer({
   );
 });
 
-export function StoryApp({ onClose }: StoryAppProps) {
+export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
   const [ready, setReady] = useState(false);
-  const [, setStorageVersion] = useState(0);
+  const [readFailed, setReadFailed] = useState(false);
+  const [readAttempt, setReadAttempt] = useState(0);
+  const [storageVersion, setStorageVersion] = useState(0);
   // 公用方案仓库版本：仓库内容变化（设置页/小卷工具写入）时刷新方案相关 UI
   const [schemeRepoVersion, setSchemeRepoVersion] = useState(0);
   const [storyGlobalSettings, setStoryGlobalSettings] = useState<StoryGlobalSettings>({ interruptProactiveDuringStory: false, streamingEnabled: false, timeAware: true });
@@ -769,6 +784,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
   const [composerCatalogOpen, setComposerCatalogOpen] = useState(false);
   const [composerShortcutHeight, setComposerShortcutHeight] = useState(0);
   const [floatingPhoneOpen, setFloatingPhoneOpen] = useState(false);
+  const [phoneMinimized, setPhoneMinimized] = useState(false);
   const [floatingPhoneTab, setFloatingPhoneTab] = useState<FloatingPhoneTab>("chat");
   const [floatingPlusOpen, setFloatingPlusOpen] = useState(false);
   const [floatingRichKind, setFloatingRichKind] = useState<FloatingRichKind>(null);
@@ -789,9 +805,8 @@ export function StoryApp({ onClose }: StoryAppProps) {
   const [contextExcludedTagsDraft, setContextExcludedTagsDraft] = useState("");
   // 生成状态按会话记录：避免在 A 会话生成时切到 B 会话也显示"正在生成"
   const [generatingSessionIds, setGeneratingSessionIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [streamingTextBySession, setStreamingTextBySession] = useState<Record<string, string>>({});
-  const streamAccumulatorRef = useRef(new Map<string, string>());
-  const streamPaintFrameRef = useRef(new Map<string, number>());
+  const [live] = useState(createStoryLiveText);
+  const { append: appendStoryStreamDelta, clear: clearStoryStream } = live;
   // 抽屉滑动手势用 ref 而不是 state：手指按住时 touchmove 每帧都在触发，
   // 逐帧 setState 会让整个剧情页以事件频率重渲染（iOS 上拉到顶/底按住不动时
   // 表现为持续的重排/闪烁）
@@ -853,15 +868,16 @@ export function StoryApp({ onClose }: StoryAppProps) {
     () => characters.find((character) => character.id === activeCharacterId) || null,
     [characters, activeCharacterId]
   );
-  const sessions = loadStorySessions();
-  const storyGroups: StoryGroup[] = loadStoryGroups();
+  const sessions = useMemo(() => loadStorySessions(), [storageVersion, ready]);
+  const storyGroups: StoryGroup[] = useMemo(() => loadStoryGroups(), [storageVersion, ready]);
   const activeGroup = storyGroups.find((group) => group.id === activeGroupId) || null;
   const activeGroupCharacters = activeGroup
     ? activeGroup.characterIds.map((id) => characters.find((character) => character.id === id)).filter(Boolean) as typeof characters
     : [];
   const activeOwnerType: StoryOwnerType = activeGroup ? "group" : "single";
   const activeOwnerId = activeGroup?.id || activeCharacterId;
-  const ownerSessions = activeOwnerId ? loadStorySessionsForOwner(activeOwnerType, activeOwnerId) : [];
+  const ownerSessions = useMemo(() => activeOwnerId
+    ? loadStorySessionsForOwner(activeOwnerType, activeOwnerId, sessions) : [], [activeOwnerType, activeOwnerId, sessions]);
   const ownerMainSession = ownerSessions.find((session) => (session.branchId || "main") === "main") || ownerSessions[0] || null;
   const currentSession = useMemo(
     () => sessions.find((session) => session.id === activeSessionId) || null,
@@ -924,9 +940,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     }
     return loadChatSessions().find((item) => item.contactId === activeCharacterId && !item.isGroup && (item.chatAccountId ?? null) === chatAccountId) || null;
   }, [activeCharacterId, activeGroup, floatingChatVersion, floatingGroupChatCandidates, floatingGroupSessionId, independentFloatingShell, chatAccountId]);
-  const floatingChatMessages = useMemo(() => floatingChatSession
-    ? loadChatMessages(floatingChatSession.id).filter((item) => item.role === "user" || item.role === "assistant").slice(-30)
-    : [], [floatingChatSession, floatingChatVersion]);
+
   // Resolve again for each request, including a correction after a slow first draft.
   function floatingChatContext() {
     if (independentFloatingShell || !activeCharacterId || loadChatScope().chatAccountId !== chatAccountId) return "";
@@ -946,11 +960,10 @@ export function StoryApp({ onClose }: StoryAppProps) {
     }).filter(Boolean).join("\n");
   }
   const floatingGiftCandidates = useMemo(
-    () => loadDeliveredShoppingGifts({ includeSent: independentFloatingShell }),
+    () => floatingPhoneOpen && floatingRichKind === "gift" ? loadDeliveredShoppingGifts({ includeSent: independentFloatingShell }) : [],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [floatingChatVersion, independentFloatingShell, floatingPhoneOpen],
+    [floatingChatVersion, independentFloatingShell, floatingPhoneOpen, floatingRichKind],
   );
-  const activeStreamingText = streamingTextBySession[activeSessionId] || "";
   const activeStoryParticipantKey = (currentSession?.participantIds?.length
     ? currentSession.participantIds
     : activeGroup?.characterIds?.length
@@ -996,30 +1009,6 @@ export function StoryApp({ onClose }: StoryAppProps) {
     });
   }, [dismissIssue]);
 
-  const appendStoryStreamDelta = useCallback((sessionId: string, delta: string) => {
-    streamAccumulatorRef.current.set(sessionId, (streamAccumulatorRef.current.get(sessionId) || "") + delta);
-    if (streamPaintFrameRef.current.has(sessionId)) return;
-    const frame = window.requestAnimationFrame(() => {
-      streamPaintFrameRef.current.delete(sessionId);
-      const nextText = stripStoryIllustrationBlock(streamAccumulatorRef.current.get(sessionId) || "");
-      setStreamingTextBySession((prev) => ({ ...prev, [sessionId]: nextText }));
-    });
-    streamPaintFrameRef.current.set(sessionId, frame);
-  }, []);
-
-  const clearStoryStream = useCallback((sessionId: string) => {
-    const frame = streamPaintFrameRef.current.get(sessionId);
-    if (frame) window.cancelAnimationFrame(frame);
-    streamPaintFrameRef.current.delete(sessionId);
-    streamAccumulatorRef.current.delete(sessionId);
-    setStreamingTextBySession((prev) => {
-      if (!(sessionId in prev)) return prev;
-      const next = { ...prev };
-      delete next[sessionId];
-      return next;
-    });
-  }, []);
-
   useEffect(() => {
     if (independentFloatingShell || !activeGroup) {
       setFloatingGroupSessionId("");
@@ -1037,8 +1026,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       voiceRequestIdRef.current += 1;
       voicePlaybackRef.current?.abort();
       if (voiceNoticeTimerRef.current) clearTimeout(voiceNoticeTimerRef.current);
-      for (const frame of streamPaintFrameRef.current.values()) window.cancelAnimationFrame(frame);
-      streamPaintFrameRef.current.clear();
+      live.dispose();
       if (activeSessionIdRef.current) {
         cancelStoryGenerationRun(activeSessionIdRef.current);
       }
@@ -1061,7 +1049,14 @@ export function StoryApp({ onClose }: StoryAppProps) {
     node.scrollTop = node.scrollHeight;
   }, [floatingChatGenerating, floatingChatVersion, floatingPhoneOpen]);
 
-  const floatingPhoneViewportStyle = useOverlayViewport(shellInnerRef, floatingPhoneOpen);
+  useEffect(() => {
+    setFloatingPhoneOpen(false);
+    setPhoneMinimized(false);
+    setFloatingRichKind(null);
+    setFloatingChatDraft("");
+    setIsolatedMomentDraft("");
+    setIsolatedMomentComposerOpen(false);
+  }, [activeSessionId, chatAccountId, storySettings.floatingPhoneEnabled]);
 
   function activateStorySession(session: StorySession) {
     cancelStoryMultiSelect();
@@ -1085,7 +1080,9 @@ export function StoryApp({ onClose }: StoryAppProps) {
   }
 
   useEffect(() => {
+    let cancelled = false;
     hydrateStoryStorage().then(() => {
+      if (cancelled) return;
       const availableCharacters = loadCharacters();
       const groups = loadStoryGroups();
       const rememberedTarget = loadStoryActiveTarget();
@@ -1111,8 +1108,9 @@ export function StoryApp({ onClose }: StoryAppProps) {
       }
       setStoryGlobalSettings(loadStoryGlobalSettings());
       setReady(true);
-    });
-  }, []);
+    }).catch(() => { if (!cancelled) setReadFailed(true); });
+    return () => { cancelled = true; };
+  }, [readAttempt]);
 
   useEffect(() => {
     const syncGlobalSettings = () => setStoryGlobalSettings(loadStoryGlobalSettings());
@@ -1468,7 +1466,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
   useEffect(() => {
     if (!ready || !activeCharacterId || !currentSession || isGenerating) return;
 
-    const activeAssistantMessages = messages.filter((message) => message.role === "assistant");
+    const activeAssistantMessages = visibleMessages.filter((message) => message.role === "assistant");
     if (activeAssistantMessages.length === 0) return;
 
     // 配置解析可能抛错（如绑定的 API 配置已被删除）；这里在渲染 effect 里，
@@ -1481,7 +1479,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     }
     const { regexSignature, parserVersion } = signature;
     const hasStaleMessage = activeAssistantMessages.some((message) => (
-      !message.renderedContent
+      message.renderedContent == null
       || message.regexSignature !== regexSignature
       || message.parserVersion !== parserVersion
     ));
@@ -1499,7 +1497,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
       if (cancelled) return;
       let rebuilt: StoryMessage[];
       try {
-        rebuilt = rebuildStorySessionRenderCache(activeCharacterId, currentSession.id, { sessionFoldTags: currentSession.foldTags });
+        rebuilt = rebuildStorySessionRenderCache(activeCharacterId, currentSession.id, { sessionFoldTags: currentSession.foldTags, visible: visibleMessages });
       } catch {
         if (cacheRefreshKeyRef.current === refreshKey) cacheRefreshKeyRef.current = null;
         return;
@@ -1535,7 +1533,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
     // 依赖用 id/foldTags 原始值而不是 session 对象：会话缓存归一化会更换对象
     // 引用，按对象依赖会让本 effect 在无关渲染中反复重跑
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, activeCharacterId, currentSession?.id, currentSession?.foldTags, messages, isGenerating]);
+  }, [ready, activeCharacterId, currentSession?.id, currentSession?.foldTags, visibleMessages, isGenerating]);
 
   function applySessionUpdates(updates: Partial<StorySession>) {
     if (!currentSession) return;
@@ -2536,6 +2534,11 @@ export function StoryApp({ onClose }: StoryAppProps) {
   const quickInputOptions = quickInputOptionsRaw.length > 0 ? quickInputOptionsRaw : STORY_DEFAULT_QUICK_INPUT_OPTIONS;
   const quickInputCursor = activeQuickInputScheme.cursor ?? "middle";
 
+  if (readFailed) return <div className="phone-app-failure" role="alert">
+    暂时读不到本机剧情。请重试，原存档会保留。
+    <button type="button" onClick={() => { setReadFailed(false); setReadAttempt(value => value + 1); }}>重试</button>
+    <button type="button" onClick={onClose}>返回</button>
+  </div>;
   if (!ready) return null;
 
   if (characters.length === 0) {
@@ -2916,17 +2919,8 @@ export function StoryApp({ onClose }: StoryAppProps) {
                 )}
               </div>
             ) : null}
-            {isGenerating && activeStreamingText ? (
-              <article className="story-row story-streaming-row" data-role="assistant" {...storyMessageAppearanceAttributes(uiPrefs, "assistant")} aria-live="polite">
-                <div className="story-msg-head">
-                  <div className="story-avatar-wrap"><Avatar cssSized src={storyAvatar || undefined} name={storyDisplayName} size="md" /></div>
-                  <div className="story-msg-meta"><span className="story-msg-name">{storyDisplayName}</span><span className="story-msg-time">正在输出</span></div>
-                </div>
-                <div className="story-bubble-wrap"><div className="story-bubble"><div className="story-streaming-text">{activeStreamingText}<span className="story-streaming-cursor" aria-hidden="true" /></div></div></div>
-              </article>
-            ) : null}
-            {isGenerating && !activeStreamingText ? (
-              <StoryGeneratingIndicator
+            {isGenerating ? (
+              <StoryGeneratingIndicator live={live} sessionId={activeSessionId}
                 status={progressBySession[activeSessionId] || "准备剧情资料"}
                 appearancePrefs={uiPrefs}
                 characterName={storyDisplayName}
@@ -3013,23 +3007,28 @@ export function StoryApp({ onClose }: StoryAppProps) {
       />}
       {composerCatalogOpen && <StoryPaginationManager {...pagination} sessions={ownerSessions} onCloseCatalog={() => setComposerCatalogOpen(false)} />}
 
-      {storySettings.floatingPhoneEnabled ? (
+      {storySettings.floatingPhoneEnabled && (!floatingPhoneOpen || phoneMinimized) ? (
         <div className="story-phone-launcher-space" ref={launcherSpaceRef}>
-        <StoryFloatingPhoneButton hostRef={launcherSpaceRef} onOpen={() => {
-          setFloatingChatVersion(value => value + 1);
-          setFloatingPhoneTab("chat");
-          setFloatingPlusOpen(false);
-          setFloatingPhoneOpen(true);
-        }}><MiniPhoneIcon size={18}/></StoryFloatingPhoneButton>
+          <StoryFloatingPhoneButton hostRef={launcherSpaceRef} onOpen={() => {
+            if (!floatingPhoneOpen) {
+              setFloatingChatVersion(value => value + 1);
+              setFloatingPhoneTab("chat");
+              setFloatingPlusOpen(false);
+              setFloatingPhoneOpen(true);
+            }
+            setPhoneMinimized(false);
+          }}><MiniPhoneIcon size={18}/></StoryFloatingPhoneButton>
         </div>
       ) : null}
-      {floatingPhoneOpen ? (
-        <div className="story-mini-phone-overlay" style={floatingPhoneViewportStyle} onClick={() => setFloatingPhoneOpen(false)}>
-          <StoryFloatingPhoneWindow compact={independentFloatingShell} onClose={() => setFloatingPhoneOpen(false)}>
-          {!independentFloatingShell ? (
+      {floatingPhoneOpen && storySettings.floatingPhoneEnabled ? (
+        <StoryFloatingPhoneWindow key={activeSessionId} modules={phoneModules} independent={independentFloatingShell}
+          minimized={phoneMinimized} onMinimize={() => setPhoneMinimized(true)}
+          onClose={() => { setFloatingPhoneOpen(false); setFloatingRichKind(null); }}>
+          {visible => !independentFloatingShell ? (
             <section className="story-floating-chat-app" onClick={(event) => event.stopPropagation()}>
               <PhoneChatApp
-                onClose={() => setFloatingPhoneOpen(false)}
+                onClose={() => setPhoneMinimized(true)}
+                sceneVisible={visible}
                 initialSessionId={floatingChatSession?.id || null}
                 onUserMessageSent={appendEmbeddedChatTrace}
                 onMomentPublished={handleFloatingMomentPublished}
@@ -3084,16 +3083,9 @@ export function StoryApp({ onClose }: StoryAppProps) {
                       ) : <p className="story-mini-phone-group-empty">若没有群聊建议先建一个群聊</p>
                     ) : null}
                     <div className="story-mini-phone-messages" ref={miniPhoneScrollRef}>
-                      {independentFloatingShell ? (
-                        isolatedPhoneTraces.length ? isolatedPhoneTraces.map((message) => (
+                      {isolatedPhoneTraces.length ? isolatedPhoneTraces.map((message) => (
                           <div key={message.id} data-role="user"><small>{formatStoryTime(message.createdAt)}</small><p>{message.rawContent.split("\n").slice(1).join("\n")}</p></div>
-                        )) : <div className="story-mini-phone-isolated"><MiniPhoneIcon size={28} /><strong>独立剧情小手机</strong><p>不绑定、读取或同步线上聊天；这里的操作只会成为当前剧情痕迹。</p></div>
-                      ) : floatingChatMessages.length ? floatingChatMessages.map((message) => (
-                        <div key={message.id} data-role={message.role}>
-                          <small>{message.role === "user" ? (userIdentity?.name || "我") : (message.senderName || currentCharacter.name)} · {new Date(message.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</small>
-                          <p>{message.content || message.mediaData?.label || (message.mediaType ? `[${message.mediaType}]` : "")}</p>
-                        </div>
-                      )) : <p className="story-mini-phone-empty">{activeGroup && !floatingChatSession ? "若没有群聊建议先建一个群聊" : "还没有线上聊天记录"}</p>}
+                        )) : <div className="story-mini-phone-isolated"><MiniPhoneIcon size={28} /><strong>独立剧情小手机</strong><p>不绑定、读取或同步线上聊天；这里的操作只会成为当前剧情痕迹。</p></div>}
                       {floatingChatGenerating ? <div className="story-mini-phone-typing"><i /><i /><i /></div> : null}
                     </div>
                     {floatingPlusOpen ? (
@@ -3175,8 +3167,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
           ) : null}
           </>
           )}
-          </StoryFloatingPhoneWindow>
-        </div>
+        </StoryFloatingPhoneWindow>
       ) : null}
 
       {instructionRetryTargetId ? (

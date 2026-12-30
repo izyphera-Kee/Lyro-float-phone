@@ -1130,20 +1130,70 @@
           pointer-events: none;
         }
         .story-floating-phone-ball { position: absolute; pointer-events: auto; right: 8px; bottom: clamp(0px, 70px, 100% - 44px); width: 44px; height: 44px; touch-action: none; user-select: none; padding: 0; border: 0; border-radius: 50%; background: color-mix(in srgb,var(--c-story-heading,#1e293b) 88%,transparent); color: #fff; box-shadow: 0 8px 25px rgba(15,23,42,.23); display: flex; align-items: center; justify-content: center; }
-        .story-mini-phone-overlay { position: absolute; inset: 0; z-index: 330; min-height:0; box-sizing:border-box; display: flex; align-items: center; justify-content: center; padding: clamp(6px,2.5vh,20px); overflow:hidden; overscroll-behavior:contain; background: rgba(15,23,42,.22); backdrop-filter: blur(5px); }
+        .story-app-shell > :is(.story-shell-inner,.story-composer,.story-multi-select-bar) { bottom: var(--story-phone-reserve,0px); }
+        .story-mini-phone-overlay {
+          position:absolute; inset:0; z-index:330; min-height:0; box-sizing:border-box;
+          padding:max(4px,env(safe-area-inset-top,0px)) 4px max(4px,env(safe-area-inset-bottom,0px));
+          overflow:hidden; pointer-events:none; font-family:var(--app-font-family, sans-serif);
+        }
+        .story-mini-phone-overlay[hidden], .story-phone-surface[hidden] { display:none; }
         .story-floating-chat-app { position:relative; width:min(390px,94vw); height:min(720px,calc(100% - 8px)); max-height:calc(100% - 8px); min-height:0; overflow:hidden; border:7px solid #171717; border-radius:32px; background:var(--c-page-bg,#f8fafc); box-shadow:0 25px 80px rgba(15,23,42,.32); isolation:isolate; --app-text-scale:.82; --page-header-safe-top:0px; --safe-area-top:0px; --chat-tabbar-safe-bottom:0px; }
         .story-floating-chat-app>.chat-app { position:absolute!important; inset:0!important; width:100%; height:100%; min-height:0; }
         .story-floating-chat-app { box-sizing:border-box; max-width:100%; border-width:1px; border-color:var(--c-border,#d1d5db); border-radius:18px; }
         .story-phone-window-space { position:relative; width:100%; height:100%; min-width:0; min-height:0; }
-        .story-phone-window-frame { position:absolute; display:flex; flex-direction:column; min-width:0; min-height:0; contain:layout paint; border:1px solid var(--c-border,#d1d5db); border-radius:18px; overflow:hidden; background:var(--c-page-bg,#f8fafc); box-shadow:0 25px 80px rgba(15,23,42,.32); }
-        .story-phone-window-toolbar { display:flex; align-items:center; gap:4px; flex:0 0 36px; padding:0 6px; box-sizing:border-box; background:var(--c-page-header-bg,#f1f5f9); color:var(--c-text,#334155); border-bottom:1px solid var(--c-border,#e2e8f0); }
-        .story-phone-window-toolbar>span { font-size:11px; flex:1; white-space:nowrap; }
-        .story-phone-window-toolbar>button { display:grid; place-items:center; flex:0 0 24px; width:24px; height:26px; padding:0; border:0; border-radius:6px; background:transparent; color:inherit; }
-        .story-phone-window-toolbar>button:disabled { opacity:.3; }
-        .story-phone-window-toolbar>input { width:48px; min-width:24px; accent-color:var(--c-icon-active,#475569); }
-        .story-phone-window-toolbar>output { font-size:10px; width:30px; text-align:center; }
-        .story-phone-window-content { position:relative; flex:1 1 0; min-height:0; overflow:hidden; }
-        .story-phone-window-content>.story-floating-chat-app,.story-phone-window-content>.story-mini-phone { position:absolute; inset:0; box-sizing:border-box; width:100%; height:100%; max-height:none; max-width:none; border:0; border-radius:0; box-shadow:none; }
+        .story-phone-window-frame {
+          position:absolute; display:flex; flex-direction:column; min-width:0; min-height:0;
+          pointer-events:auto; contain:layout paint; border:1px solid var(--c-border,#d1d5db);
+          border-radius:18px; overflow:hidden; background:var(--c-page-bg,#f8fafc);
+          box-shadow:0 8px 28px #1624382b; color:var(--c-text-title,#334155);
+        }
+        .story-phone-window-frame[data-split="true"] { border-radius:14px 14px 6px 6px; }
+        .story-phone-window-toolbar {
+          display:flex; align-items:center; justify-content:space-between; flex:0 0 38px; padding:0 3px;
+          background:var(--c-page-header-bg,#f1f5f9); border-bottom:1px solid var(--c-border,#e2e8f0);
+        }
+        .story-phone-window-toolbar > button, .story-phone-resize {
+          display:flex; align-items:center; justify-content:center; flex:0 1 36px; width:36px; min-width:0; height:34px;
+          padding:0; border:0; border-radius:8px; background:transparent; color:inherit;
+        }
+        .story-phone-window-toolbar button:is(:active,[aria-pressed="true"],[aria-expanded="true"]) { background:color-mix(in srgb,currentColor 10%,transparent); }
+        .story-phone-window-toolbar > button:disabled { opacity:.35; }
+        .story-phone-window-toolbar > .story-phone-move { touch-action:none; cursor:move; flex:1 0 30px; gap:5px; }
+        .story-phone-move span { max-width:8em; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; font-size:13px; }
+        .story-phone-resize {
+          position:absolute; z-index:3; bottom:0; right:0; width:26px; height:26px;
+          background:var(--c-page-header-bg,#f1f5f9); border-radius:14px 0 0 0; touch-action:none; cursor:nwse-resize;
+        }
+        .story-phone-sizes {
+          position:absolute; inset:38px 0 auto; max-height:calc(100% - 38px); overflow-y:auto; padding:9px;
+          z-index:5; background:var(--c-page-bg,#f8fafc); box-shadow:0 5px 18px #0002; text-align:right;
+        }
+        .story-phone-sizes label { display:grid; grid-template-columns:4em 1fr 3em; align-items:center; gap:6px; height:34px; font-size:13px; }
+        .story-phone-sizes input { width:100%; min-width:0; accent-color:var(--c-icon-active,#475569); }
+        .story-phone-sizes button, .phone-app-failure button {
+          color:inherit; background:color-mix(in srgb,currentColor 8%,transparent); margin:4px; padding:7px 10px; border:0; border-radius:8px;
+        }
+        .story-phone-window-content { position:relative; flex:none; min-height:0; overflow:hidden; transform-origin:top left; height:calc(100% - 38px); }
+        .story-phone-surface,.story-phone-desktop {
+          position:absolute; inset:0; min-height:0; display:flex; flex-direction:column; overflow:hidden; isolation:isolate;
+          --page-header-safe-top:0px; --safe-area-top:0px; --phone-titlebar-safe-top:0px; --chat-tabbar-safe-bottom:0px;
+          --phone-screen-width:100%; --phone-screen-height:100%;
+        }
+        :is(.story-phone-window-content,.story-phone-surface) > :is(.story-floating-chat-app,.story-mini-phone) {
+          position:absolute; inset:0; box-sizing:border-box; width:100%; height:100%; max-height:none; max-width:none; border:0; border-radius:0; box-shadow:none;
+        }
+        .phone-app-failure { margin:auto; text-align:center; padding:18px; }
+        .story-phone-desktop {
+          display:grid; grid-template-columns:repeat(auto-fit,minmax(68px,1fr)); align-content:start; gap:16px 6px;
+          overflow-y:auto; overscroll-behavior:contain; padding:20px 14px 38px;
+          background:linear-gradient(150deg,var(--c-page-bg,#fff),var(--c-page-header-bg,#eff3f6));
+        }
+        .story-phone-desktop p { grid-column:1/-1; font-size:14px; margin:0; line-height:1.5; }
+        .story-phone-desktop button { display:grid; justify-items:center; align-content:start; gap:7px; border:0; padding:0; color:inherit; font-size:14px; background:none; }
+        .story-phone-desktop button:active { opacity:.65; }
+        .story-phone-desktop .folder-mini { width:48px; height:48px; box-shadow:0 2px 8px #0001; }
+        .story-phone-desktop .folder-mini-glyph { color:inherit; }
+        .story-phone-desktop button span:last-child { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
         .story-floating-chat-app .page-header-safe-area { min-height:0!important; height:0!important; }
         .story-floating-chat-app .chat-app .chat-input-bar { position:relative; inset:auto; flex:0 1 auto; min-height:0; padding-bottom:8px; max-height:calc(100% - 54px); overflow:hidden; }
         .story-floating-chat-app .chat-input-bar > :is(.chat-input-textarea,.chat-input-actions) { flex-shrink:0; }

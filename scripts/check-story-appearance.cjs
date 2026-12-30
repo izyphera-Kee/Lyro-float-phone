@@ -384,7 +384,8 @@ async function main() {
   const source = fs.readFileSync(path.join(root, "components/story/story-app-base.tsx"), "utf8");
   for (const action of ["back", "new", "beautify", "settings", "voice", "continue", "quick-input", "auto-read", "current-read", "send"]) assert.ok(source.includes('data-story-action="' + action + '"'), action + " has a stable template selector");
   assert.ok(source.includes('storyMessageAppearanceAttributes(uiPrefs, message.role)'));
-  assert.ok(source.includes('storyMessageAppearanceAttributes(uiPrefs, "assistant")'));
+  assert.ok(source.includes('appearancePrefs={uiPrefs}'));
+  assert.match(source, /story-streaming-row[^>]+storyMessageAppearanceAttributes\(appearancePrefs, "assistant"\)/);
   assert.ok(source.includes('appearancePrefs={uiPrefs}'));
   // Position is independent of avatar side, and width/padding stay symmetric in CSS.
   assert.equal(appearance.normalizeStoryBubbleAppearance({ bubblePosition: "bad" }).bubblePosition, "center");
