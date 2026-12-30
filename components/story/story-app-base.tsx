@@ -817,6 +817,7 @@ export function StoryApp({ onClose }: StoryAppProps) {
   const [autoReading, setAutoReading] = useState(false);
   const [currentReadExpanded, setCurrentReadExpanded] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const launcherSpaceRef = useRef<HTMLDivElement>(null);
   const shellInnerRef = useRef<HTMLDivElement | null>(null);
   const activeSessionIdRef = useRef("");
   const storyIllustrations = useStoryIllustrations(sessionId => {
@@ -3013,12 +3014,14 @@ export function StoryApp({ onClose }: StoryAppProps) {
       {composerCatalogOpen && <StoryPaginationManager {...pagination} sessions={ownerSessions} onCloseCatalog={() => setComposerCatalogOpen(false)} />}
 
       {storySettings.floatingPhoneEnabled ? (
-        <StoryFloatingPhoneButton hostRef={shellInnerRef} onOpen={() => {
+        <div className="story-phone-launcher-space" ref={launcherSpaceRef}>
+        <StoryFloatingPhoneButton hostRef={launcherSpaceRef} onOpen={() => {
           setFloatingChatVersion(value => value + 1);
           setFloatingPhoneTab("chat");
           setFloatingPlusOpen(false);
           setFloatingPhoneOpen(true);
         }}><MiniPhoneIcon size={18}/></StoryFloatingPhoneButton>
+        </div>
       ) : null}
       {floatingPhoneOpen ? (
         <div className="story-mini-phone-overlay" style={floatingPhoneViewportStyle} onClick={() => setFloatingPhoneOpen(false)}>

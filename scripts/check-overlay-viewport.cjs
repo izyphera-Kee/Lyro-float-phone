@@ -71,8 +71,25 @@ async function browserChecks(){
  const {chromium}=require('playwright');const browser=await chromium.launch({executablePath:'/usr/bin/chromium',headless:true,args:['--no-sandbox']});
  try{
   const context=await browser.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});const page=await context.newPage();await page.route('**/*',route=>route.abort());
-  const styles=['base','components','chat','story'].map(name=>fs.readFileSync(path.join(project,'styles',name+'.css'),'utf8')).join('\n');
+  const styles=['base','phone-shell','components','chat','story'].map(name=>fs.readFileSync(path.join(project,'styles',name+'.css'),'utf8')).join('\n');
   const ios=require('postcss').parse(styles);let iosRules='';ios.walkAtRules('supports',rule=>{if(/-webkit-touch-callout/.test(rule.params))iosRules+=rule.nodes.map(node=>node.toString()).join('\n');});
+  // A saved top-right position used to land under the invisible status bar.
+  await page.setContent(`<meta name="viewport" content="width=device-width,initial-scale=1"><style>${styles}
+    .phone-shell-wrap,.phone-shell{width:390px;height:844px;}</style>
+    <div class="phone-shell-wrap" data-hide-top-bar="1"><div class="phone-shell app-open-shell" data-active-app="story">
+    <header class="phone-status-bar"><span>12</span></header><div class="phone-workspace app-open"><section class="phone-app-pane">
+    <section class="story-app-shell"><div class="story-shell-inner"><div class="story-header"><div class="story-header-safe-area"></div></div></div>
+    <div class="story-phone-launcher-space"><button class="story-floating-phone-ball" style="top:0;left:100%;transform:translate(-100%,0)">手机</button></div>
+    </section></section></div></div></div>`);
+  for(const drop of [0,48]){
+   const point=await page.evaluate(drop=>{
+    const host=document.querySelector('.phone-shell-wrap');
+    host.style.setProperty('--status-bar-drop',drop+'px');
+    const button=document.querySelector('button'),r=button.getBoundingClientRect();
+    return {hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===button,y:r.y};
+   },drop);
+   assert.ok(point.hit && point.y>=0,'saved launcher remains reachable above the story and clear of clipping');
+  }
   const fixture=`<meta name="viewport" content="width=device-width,initial-scale=1"><style>${styles}\n${iosRules}
    html,body{margin:0;overflow:hidden}.phone-fixture{position:relative;overflow:hidden;width:100%;height:844px}.chat-app{position:absolute;inset:0;display:flex;flex-direction:column;overflow:hidden}.chat-room-layer{position:absolute;inset:0}.page-header{height:54px}.chat-input-bar{display:flex;flex-direction:column}.chat-input-textarea{height:42px}.chat-input-actions>button{border:0;background:#ddd;display:grid;place-items:center}.chat-input-actions svg{display:block}.page-body p{margin:20px}
    </style><main class="phone-fixture"><section class="story-app-shell"><div class="story-shell-inner"><div class="story-mini-phone-overlay"><div class="story-phone-window-space"><section class="story-phone-window-frame"><div class="story-phone-window-toolbar">小手机</div><div class="story-phone-window-content"><section class="story-floating-chat-app"><div class="chat-app"><div class="chat-room-layer"><section class="chat-room-wrapper page-shell"><header class="page-header">聊天</header><div class="page-body">${'<p>聊天记录</p>'.repeat(20)}</div><div class="chat-input-bar"><textarea class="chat-input-textarea">保留输入内容</textarea><div class="chat-input-actions">${Array.from({length:7},(_,i)=>'<button aria-label="功能'+i+'"><svg width="24" height="24"></svg></button>').join('')}</div><div class="chat-plus-menu">${'<button class="chat-plus-menu-item"><span class="chat-plus-icon-box">功能</span></button>'.repeat(16)}</div></div></section></div></div></section></div></section></div></div></div></section></main>`;
