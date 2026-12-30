@@ -835,13 +835,19 @@ async function migrateLegacyStorySchemeData(): Promise<void> {
   if (repoChanged) saveStorySchemeRepository(repo);
 }
 
-export async function hydrateStoryStorage(): Promise<void> {
-  if (_hydrated || typeof window === "undefined") return;
+let storyRead: Promise<void> | undefined;
+export function hydrateStoryStorage(): Promise<void> {
+  if (_hydrated || typeof window === "undefined") return Promise.resolve();
+  // Startup, timeline readers and the story screen can request the same large database.
+  return storyRead ??= readStoryStorage().finally(() => { storyRead = undefined; });
+}
+
+async function readStoryStorage() {
   // 剧情多人组与“上次停留分页”保存在 KV；先水合，避免首屏把已有组误判为空。
   try { await hydrateKvDb(); } catch { /* KV 失败不阻塞 IndexedDB 剧情消息 */ }
   const [sessions, messages] = await Promise.all([
-    storyDb.sessions.toArray().catch(() => []),
-    storyDb.messages.toArray().catch(() => []),
+    storyDb.sessions.toArray(),
+    storyDb.messages.toArray(),
   ]);
   _messagesCache = messages;
   const normalized = normalizeStorySessions(sessions);
@@ -902,8 +908,8 @@ export function getStorySessionOwnerKey(session: Pick<StorySession, "characterId
   return `${ownerType}:${session.ownerId || session.characterId}`;
 }
 
-export function loadStorySessionsForOwner(ownerType: StoryOwnerType, ownerId: string): StorySession[] {
-  return loadStorySessions()
+export function loadStorySessionsForOwner(ownerType: StoryOwnerType, ownerId: string, sessions = loadStorySessions()): StorySession[] {
+  return sessions
     .filter((session) => (
       getStorySessionOwnerKey(session) === `${ownerType}:${ownerId}`
       && session.hiddenFromBranchList !== true
@@ -1300,12 +1306,30 @@ export function editStoryMessage(messageId: string, newRawContent: string): void
     storyDb.messages.put(changed).catch(() => undefined);
 }
 
+// A render refresh never owns the whole archive. Only replace rows that are
+// still current, without erasing newly edited text or unrelated history.
+export function updateStoryRenderCache(sessionId: string, updates: Map<StoryMessage, StoryMessage>) {
+  const changed: StoryMessage[] = [];
+  if (updates.size) {
+    storyViews.delete(_messagesCache);
+    for (let i = 0; i < _messagesCache.length; i++) {
+      const row = _messagesCache[i];
+      const next = updates.get(row);
+      if (row.sessionId !== sessionId || !next || next.id !== row.id || next.sessionId !== sessionId) continue;
+      _messagesCache[i] = next;
+      changed.push(next);
+    }
+    if (changed.length) storyDb.messages.bulkPut(changed).catch(() => undefined);
+  }
+  return loadStoryMessages(sessionId);
+}
+
 export function replaceStoryMessages(sessionId: string, messages: StoryMessage[]): void {
-  _messagesCache = _messagesCache.filter((message) => message.sessionId !== sessionId);
-  _messagesCache.push(...messages);
-  storyDb.messages.where("sessionId").equals(sessionId).delete()
-    .then(() => storyDb.messages.bulkPut(messages))
-    .catch(() => undefined);
+  _messagesCache = _messagesCache.filter((message) => message.sessionId !== sessionId).concat(messages);
+  storyDb.transaction("rw", storyDb.messages, async () => {
+    await storyDb.messages.where("sessionId").equals(sessionId).delete();
+    await storyDb.messages.bulkPut(messages);
+  }).catch(() => console.warn("[StoryStorage] Failed to replace messages. Previous records retained on disk."));
 }
 
 function compactProjectionText(text: string, maxLen = 160): string {

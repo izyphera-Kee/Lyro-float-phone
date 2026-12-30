@@ -23,9 +23,10 @@ import { buildCalendarScheduleMarker, getCurrentCalendarScheduleForPrompt } from
 import { getWeekStartIso } from "./calendar-utils";
 import { parseStoryResponse } from "./story-parser";
 import { STORY_PARSER_VERSION } from "./story-parser";
-import { loadStoryGlobalSettings, loadStorySessions, loadStoryMessages, replaceStoryMessages, resolveActiveStorySchemes, type StoryCharacterSettings, type StoryGlobalSettings, type StoryIllustration, type StoryMessage } from "./story-storage";
+import { loadStoryGlobalSettings, loadStorySessions, loadStoryMessages, updateStoryRenderCache, resolveActiveStorySchemes, type StoryCharacterSettings, type StoryGlobalSettings, type StoryIllustration, type StoryMessage } from "./story-storage";
 import { buildStoryIllustrationMessages, readStoryIllustration, storyIllustrationSettingsForRound, stripStoryIllustrationBlock } from "./story-illustration";
-import type { ChatMessage } from "./chat-storage";
+import { loadChatAppSettings, type ChatMessage } from "./chat-storage";
+import { applyCharacterExpression } from "./character-expression";
 import { MacroEngine } from "./macro-engine";
 import { formatCharacterRelationsForPrompt } from "./character-world-storage";
 import { formatPromptTimestamp } from "./prompt-time";
@@ -665,6 +666,11 @@ async function buildStoryPromptMessages(
     messages.push(rule("主角姓名沿用「" + character.name + "」，别把示例、配角或地名当成主角。"));
   }
   messages.push(rule(storyVoice(character.name, userIdentity?.name ?? "用户", isEnsemble)));
+  applyCharacterExpression(messages, {
+    scene: "story", sessionId: sourceSession?.id ?? history[0]?.sessionId,
+    speakers: participantCharacters.map(item => item.id), history: truncatedHistory,
+    enabled: loadChatAppSettings().naturalChineseEnabled, instruction: [settings?.extraPrompt, retryInstruction].filter(Boolean).join("\n"),
+  });
   messages.push(rule(buildStoryBodyFormatPrompt(settings)));
   return messages;
 }
@@ -709,7 +715,7 @@ export async function previewStoryPromptPayload(
   };
 }
 
-export function rebuildStorySessionRenderCache(characterId: string, sessionId: string, options?: { sessionFoldTags?: string }): StoryMessage[] {
+export function rebuildStorySessionRenderCache(characterId: string, sessionId: string, options?: { sessionFoldTags?: string; visible?: StoryMessage[] }): StoryMessage[] {
   const { regexSignature, parserVersion } = getStoryRenderSignature(characterId);
   const { regexes, summaryTag } = resolveStoryConfigs(characterId);
   const effectiveFoldTags = options?.sessionFoldTags?.trim() || DEFAULT_STORY_FOLD_TAGS;
@@ -719,29 +725,23 @@ export function rebuildStorySessionRenderCache(characterId: string, sessionId: s
   const userIdentity=sourceSession?.facingIdentity!==undefined?sourceSession.facingIdentity:resolveUserIdentity(characterId,"story");
   const macroEngine = new MacroEngine(character?.name ?? "", userIdentity?.name ?? "用户");
 
-  const rebuilt = loadStoryMessages(sessionId).map((message) => {
-    if (message.role !== "assistant") {
-      return {
-        ...message,
-        renderedContent: message.renderedContent || message.rawContent,
-        regexSignature,
-        parserVersion,
-      };
-    }
+  const updates = new Map<StoryMessage, StoryMessage>();
+  for (const message of options?.visible ?? loadStoryMessages(sessionId)) {
+    if (message.role !== "assistant") continue;
+    if (options?.visible && message.renderedContent != null && message.regexSignature === regexSignature && message.parserVersion === parserVersion) continue;
     const parsed = parseStoryResponse(message.rawContent, regexes, {
       summaryTag,
       foldTags: effectiveFoldTags,
       macroEngine,
       activeTags: ["story"],
     });
-    return {
+    updates.set(message, {
       ...message,
       renderedContent: parsed.renderedText,
       storySummary: parsed.summaryText || message.storySummary,
       regexSignature,
       parserVersion,
-    };
-  });
-  replaceStoryMessages(sessionId, rebuilt);
-  return rebuilt;
+    });
+  }
+  return updateStoryRenderCache(sessionId, updates);
 }
