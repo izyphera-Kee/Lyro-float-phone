@@ -25,7 +25,8 @@ export function StoryFloatingPhoneButton({ hostRef, children, onOpen }: {
   function start(event: PointerEvent<HTMLButtonElement>) {
     if (!event.isPrimary || event.button !== 0 || !hostRef.current) return;
     event.stopPropagation();
-    event.currentTarget.setPointerCapture(event.pointerId);
+    if (event.pointerType === "touch") event.preventDefault();
+    try { event.currentTarget.setPointerCapture?.(event.pointerId); } catch { /* Some WebViews already released the pointer. */ }
     consumedClick.current = false;
     drag.current = {
       id: event.pointerId,
@@ -55,6 +56,11 @@ export function StoryFloatingPhoneButton({ hostRef, children, onOpen }: {
     event.stopPropagation();
     drag.current = null;
     if (active.next) saveFloatingPhonePosition(active.next);
+    // Some WebViews suppress the compatibility click after a touch.
+    else if (event.type === "pointerup" && event.pointerType === "touch") {
+      consumedClick.current = true;
+      onOpen();
+    } else if (event.type !== "pointerup") consumedClick.current = true;
   }
 
   const x = (position?.x ?? 0) * 100;

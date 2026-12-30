@@ -133,7 +133,7 @@ function ProgressCheck({phase, resume, retry, notice, cancel}: {
     } : {inset:0, padding:"32vh 24px 0"})
   }}>
     {message}
-    {!resume && !failed && phase!=="link" && <button style={{display:"block",margin:"20px auto",padding:"10px 18px",minHeight:46,borderRadius:18,background:"#e3f1ef"}} onClick={link}>自动保存与手动存档</button>}
+    {!resume && !failed && <button style={{display:"block",margin:"20px auto",padding:"10px 18px",minHeight:46,borderRadius:18,background:"#e3f1ef"}} onClick={link}>自动保存与手动存档</button>}
     {!failed && canCancel && <button style={{marginLeft:12,minHeight:40}} onClick={cancel}>取消</button>}
     {failed && <div style={{marginTop:8,display:"flex",justifyContent:"center",gap:24}}>
       <button style={{minHeight:44,minWidth:48}} onClick={phase==="link"?()=>location.reload():retry}>重试</button>

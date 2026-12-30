@@ -1,3 +1,4 @@
+import { normalizePhoneLayout, type PhoneLayout } from "./floating-phone-geometry";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 
 const SCALE_KEY = "ai_phone_story_floating_phone_scale_v1";
@@ -36,4 +37,20 @@ export function loadFloatingPhonePosition(): LauncherPosition | null {
 
 export function saveFloatingPhonePosition(position: LauncherPosition) {
     kvSet(LAUNCHER_POSITION_KEY, JSON.stringify(position));
+}
+
+const LAYOUT_KEY = "ai_phone_story_floating_phone_layout_v2";
+registerKvMigration(LAYOUT_KEY);
+
+export function loadPhoneLayout(): PhoneLayout {
+    try {
+        const saved = JSON.parse(kvGet(LAYOUT_KEY) || "null");
+        if (saved && typeof saved === "object") return normalizePhoneLayout(saved);
+    } catch { /* Invalid saved dimensions should never block opening the phone. */ }
+    const oldScale = kvGet(SCALE_KEY)?.trim() ? loadFloatingPhoneScale() : null;
+    return normalizePhoneLayout(oldScale ? { width: oldScale, height: oldScale } : {});
+}
+
+export function savePhoneLayout(layout: PhoneLayout) {
+    kvSet(LAYOUT_KEY, JSON.stringify(normalizePhoneLayout(layout)));
 }

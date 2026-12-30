@@ -11,7 +11,7 @@ for (const ext of ['.ts','.tsx']) require.extensions[ext] = (mod,file) => mod._c
 const React=require('react'), {act}=React, {createRoot}=require('react-dom/client');
 function mock(file, exports) { const id=path.join(project,file);require.cache[id]={id,filename:id,loaded:true,exports}; }
 const reads=[];
-mock('lib/custom-sticker-storage.ts',{loadStickerPacksForCharacters:()=>[{id:'pack',stickers:Array.from({length:2000},(_,i)=>({id:String(i),name:`测试${i}`,assetId:`asset${i}`}))}]});
+mock('lib/custom-sticker-storage.ts',{stickerSearchRevision:()=>({packs:1,assignments:1}),loadStickerPacksForCharacters:()=>[{id:'pack',stickers:Array.from({length:2000},(_,i)=>({id:String(i),name:`测试${i}`,assetId:`asset${i}`}))}]});
 mock('lib/sticker-data.ts',{STICKER_PACKS:[]});
 mock('lib/theme-storage.ts',{getThemeAssetMap:async ids=>{reads.push(ids);return Object.fromEntries(ids.map(id=>[id,`https://example.test/${id}`]));}});
 async function main() {

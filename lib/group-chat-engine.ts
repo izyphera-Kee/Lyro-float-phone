@@ -1,3 +1,4 @@
+import { applyCharacterExpression } from "./character-expression";
 import { groupListeningRoomPrompt, CHARACTER_LISTENING_INVITE_PROTOCOL } from "./listen-together";
 import { MUSIC_LISTENING_INSTRUCTION } from "./music-listening";
 // lib/group-chat-engine.ts
@@ -333,7 +334,8 @@ async function buildGroupChatPromptMessages(
         ? [...baseAppTags, "spectator"]
         : baseAppTags;
     const isOfflineMode = activeAppTags.includes("offline");
-    const chineseThinking = resolveChineseThinkingPrompt(session, loadChatAppSettings());
+    const appSettings = loadChatAppSettings();
+    const chineseThinking = resolveChineseThinkingPrompt(session, appSettings);
     const chineseThinkingEnabled = chineseThinking.enabled && !isOfflineMode && !promptProfile
         && activeAppTags.includes("group_chat");
     preset = withChineseThinkingPrompt(preset, chineseThinkingEnabled);
@@ -499,7 +501,7 @@ async function buildGroupChatPromptMessages(
         memberTimeContexts,
         promptTimestampOptions: groupPromptTimestampOptions,
         enableVision: config.enableImageRecognition,
-        timeAware: loadChatAppSettings().timeAware,
+        timeAware: appSettings.timeAware,
         tools: toolsPrompt,
         groupTools: groupToolsPrompt,
         groupRoster,
@@ -519,6 +521,10 @@ async function buildGroupChatPromptMessages(
         if (listening) llmMessages.push({role: "system", content: listening});
     }
 
+    if (!promptProfile && activeAppTags.includes("group_chat")) {
+        applyCharacterExpression(llmMessages, { scene: "group", sessionId: session.id, speakers: members.map(m => m.character.id),
+            history: promptHistory, enabled: appSettings.naturalChineseEnabled });
+    }
     if (chineseThinkingEnabled) {
         llmMessages.push({ role: "system", content: buildChineseThinkingPrompt(
             userName, preset?.online_thinking_tag?.trim() || "thinking", memberNames,

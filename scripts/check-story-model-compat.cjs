@@ -27,6 +27,7 @@ mock("lib/story-storage.ts", {
 });
 mock("lib/character-storage.ts",{loadCharacters:()=>actors});
 mock("lib/settings-storage.ts",{
+  loadUserIdentities:()=>[],
   loadApiConfigs:()=>configs,loadBindingConfig:()=>({characterBindings:[]}),resolveBinding:()=>({apiConfigId:boundApi}),
   loadPresets:()=>[],loadRegexes:()=>[],loadWorldBooks:()=>[],resolveUserIdentity:()=>({name:"小木"}),
 });

@@ -8,7 +8,7 @@ const start = source.indexOf("// Retain only a bounded set of recently displayed
 const end = source.indexOf("function StickerBubble(", start);
 assert.ok(start >= 0 && end > start);
 const cacheSource = stripTypeScriptTypes(source.slice(start, end));
-const make = (stickers = [], assets = {}, reads = []) => new Function("loadCustomStickers", "resolveCustomStickerUrl", cacheSource + ";return { get:getCachedStickerUrl, set:cacheStickerUrl, size:()=>_stickerUrlCache.size, chars:()=>stickerCacheChars, resolve:resolveDisplayedStickerUrl };")(() => stickers, async id => { reads.push(id); return assets[id] || null; });
+const make = (stickers = [], assets = {}, reads = []) => new Function("registerTemporary", "loadCustomStickers", "resolveCustomStickerUrl", cacheSource + ";return { get:getCachedStickerUrl, set:cacheStickerUrl, size:()=>_stickerUrlCache.size, chars:()=>stickerCacheChars, resolve:resolveDisplayedStickerUrl };")(() => {}, () => stickers, async id => { reads.push(id); return assets[id] || null; });
 
 let cache = make();
 for (let i = 0; i < 128; i++) cache.set("sticker" + i, "url" + i);

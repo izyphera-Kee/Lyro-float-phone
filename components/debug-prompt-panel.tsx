@@ -189,7 +189,7 @@ export function DebugPromptPanel({ combined = false }: { combined?: boolean } = 
     const [sessionsVersion, setSessionsVersion] = useState(0);
     useEffect(() => {
         let cancelled = false;
-        void Promise.all([hydrateChatStorage(), hydrateStoryStorage()]).then(() => {
+        void Promise.allSettled([hydrateChatStorage(), hydrateStoryStorage()]).then(() => {
             if (!cancelled) setSessionsVersion(v => v + 1);
         });
         return () => { cancelled = true; };

@@ -24,14 +24,18 @@ async function main() {
   const timelineReads = [];
   let onTimelineRead;
   const reply = "*他期待着见面。*\n\n**他记住了约定。**";
+  const preferences = {};
   const engine = load("lib/story-engine.ts", {
+    "./character-expression": load("lib/character-expression.ts", {}),
+    "./chat-storage": {loadChatAppSettings:()=>preferences},
     "./story-illustration": { stripStoryIllustrationBlock: text => text, storyIllustrationSettingsForRound: () => undefined },
     "./story-compat": load("lib/story-compat.ts", {}),
     "./shown-image": {...images,loadShownImageDataUrl:async()=>"data:image/png;base64,cmVmZXJlbmNl"},
     "./character-storage": { loadCharacters: () => characters },
     "./settings-storage": { loadBindingConfig: () => ({ characterBindings: [] }), resolveBinding: () => ({ apiConfigId: "api" }),
       loadApiConfigs: () => [{ id: "api", defaultModel: "test", enableImageRecognition:imageRecognition }], loadPresets: () => [], loadRegexes: () => [], loadWorldBooks: () => [], resolveUserIdentity: () => ({ name: "简初" }) },
-    "./story-storage": {loadStorySessions:()=>[], resolveActiveStorySchemes: () => ({}) },
+    "./story-transport": load("lib/story-transport.ts", {}),
+    "./story-storage": {loadStoryGlobalSettings:()=>({}),loadStorySessions:()=>[], resolveActiveStorySchemes: () => ({}) },
     "./memory-storage": { loadMemoryConfig: () => ({}) },
     "./abort-utils": { throwIfAborted: signal => { if (signal?.aborted) throw new DOMException("Aborted", "AbortError"); } },
     "./memory-service": { retrieveMemoriesForPrompt: async () => [], retrieveCoreMemoriesForPrompt: async () => [] },
@@ -69,6 +73,11 @@ async function main() {
   assert.ok(!bold.includes("自然补充适量未说出口的心理描写"));
   const enabled = { innerThoughtGenerationEnabled: true, emphasisGenerationEnabled: true, extraPrompt: "保留自定义要求" };
   const both = await preview(enabled);
+  const countExpression = result => result.messages.filter(m=>m.content.includes("【中文对白与心声】")).length;
+  assert.equal(countExpression(both),1);
+  preferences.naturalChineseEnabled=false;
+  assert.equal(countExpression(await preview(enabled)),0);
+  delete preferences.naturalChineseEnabled;
   assert.match(format(both), /\*心声内容\*/); assert.match(format(both), /\*\*重点内容\*\*/);
   assert.ok(both.messages.some(message => message.content.includes("保留自定义要求")));
   assert.equal(format(await preview({})), engine.testLegacyFormat, "Enabling one story never changes the shared base prompt");

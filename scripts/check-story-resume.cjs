@@ -7,6 +7,7 @@ const ts = require("typescript");
 const cache = new Map();
 let enabled=true, sent=[], options={}, reply, calls = 0, logs = 0;
 const mocks = {
+  "./chat-storage": {loadChatAppSettings:()=>({})},
   "./kv-db": {registerKvMigration() {}},
   "./llm-http": {fetchLlmPayload: (payload, {signal}) => { sent.push(JSON.stringify(payload)); calls++; return reply(signal); }},
   "./api-log-store": {pushApiLog: () => logs++},
@@ -15,7 +16,7 @@ const mocks = {
 function load(id) {
   if (mocks[id]) return mocks[id];
   if (cache.has(id)) return cache.get(id);
-  if (!/^\.\/(story-engine|story-compat|abort-utils|chat-engine|api-helpers|generation-parameters|story-transport|sse-json|llm-provider-adapter)$/.test(id)) return {};
+  if (!/^\.\/(story-engine|character-expression|story-compat|abort-utils|chat-engine|api-helpers|generation-parameters|story-transport|sse-json|llm-provider-adapter)$/.test(id)) return {};
   const fileName = path.resolve(__dirname,"../lib", id + ".ts");
   const module = {exports:{}};
   cache.set(id, module.exports);

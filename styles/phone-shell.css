@@ -161,6 +161,9 @@
 }
 
 .phone-status-bar {
+  /* This decorative layer sits above the entire workspace even with its
+     children hidden. Never let it intercept taps on a draggable control. */
+  pointer-events: none;
   position: absolute;
   top: var(--status-bar-top, 12px);
   left: 0;
