@@ -13,7 +13,7 @@ const reader = source.slice(source.indexOf('function parseSseEvents'), source.in
 const prefer = source.slice(source.indexOf('export async function sendLLMRequestPreferStream'), source.indexOf('/**\n * Shared LLM HTTP request'));
 const mod = {exports: {}};
 let attempts = 0, fallback = 0, streamError;
-const context = {module: mod, exports: mod.exports, TextDecoder, console: {warn(){}},
+const context = {module: mod, exports: mod.exports, Error, TextDecoder, console: {warn(){}},
   createSseJsonParser: parserModule.exports.createSseJsonParser,
   extractFinishReason: () => undefined, extractUsage: () => undefined, mergeUsage: value => value,
   stripHallucinatedTimestamps: text => text,

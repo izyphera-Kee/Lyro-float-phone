@@ -52,7 +52,7 @@ async function main(){
  const roomSource=fs.readFileSync(path.join(project,'components/chat/chat-room.tsx'),'utf8');
  const composerSource=roomSource.slice(roomSource.indexOf('const ChatTextInputBar ='),roomSource.indexOf('const OfflineTextInputBar ='));
  const module={exports:{}};
- const sandbox={module,exports:module.exports,require,console,setTimeout,clearTimeout,window,document,requestAnimationFrame,ResizeObserver,...React,...require('lucide-react'),useChatComposerViewport,ChatPluginSlot:load('components/chat/chat-plugin-slot.tsx').ChatPluginSlot,
+ const sandbox={module,exports:module.exports,require,console,setTimeout,clearTimeout,window,document,requestAnimationFrame,ResizeObserver,...React,...require('lucide-react'),useChatComposerViewport,scheduleTextareaResize:load('lib/textarea-autosize.ts').scheduleTextareaResize,ChatPluginSlot:load('components/chat/chat-plugin-slot.tsx').ChatPluginSlot,
  shouldSendChatInputOnEnter:load('lib/chat-input-keyboard.ts').shouldSendChatInputOnEnter,
  getCustomChatPlusPresentation:action=>action.presentation||'panel',StickerSearchSuggest:()=>null,EmojiPanel:()=>React.createElement('div',{'data-fixture':'emoji'}),StickerPanel:()=>React.createElement('div',{'data-fixture':'sticker'})};
  vm.runInNewContext(ts.transpileModule(composerSource+'\nexports.Composer=ChatTextInputBar;',{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}}).outputText,sandbox);
@@ -74,7 +74,7 @@ async function main(){
  await act(async()=>composer().querySelector('[aria-label="语音消息"]').click());
  assert.deepEqual(events.at(-1),['onOpenRichModal','voice_msg']);
  const input=composer().querySelector('textarea'),inputProps=input[Object.keys(input).find(k=>k.startsWith('__reactProps$'))];
- await act(async()=>inputProps.onChange({target:{value:'正常发送测试',style:{},scrollHeight:22}}));
+ await act(async()=>{input.value='正常发送测试';inputProps.onInput({currentTarget:input,nativeEvent:{isComposing:false}});});
  assert.equal(composer().querySelector('[aria-label="发送"]').disabled,false,'typing must enable send');
  assert.equal(composer().querySelector('[aria-label="语音消息"]'),null,'send replaces voice while composing');
  await act(async()=>composer().querySelector('[aria-label="发送"]').click());assert.ok(events.some(e=>e[0]==='send'&&e[1]==='正常发送测试'));
