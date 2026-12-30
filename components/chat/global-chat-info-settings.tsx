@@ -131,7 +131,8 @@ function ChatSoundsSection() {
 
 export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
     const [storyAutomationOpen,setStoryAutomationOpen]=useState(false);
-    const initial = loadChatAppSettings();
+    const [initial] = useState(loadChatAppSettings);
+    const [naturalChinese, setNaturalChinese] = useState(initial.naturalChineseEnabled !== false);
     const [avatar, setAvatar] = useState(initial.globalChatUserAvatar || "");
     const [background, setBackground] = useState(initial.globalChatBackgroundImage || "");
     const [backgroundPreview, setBackgroundPreview] = useState("");
@@ -450,6 +451,17 @@ export function GlobalChatInfoSettings({ onBack }: { onBack: () => void }) {
                         <Play size={20} className="text-[var(--c-icon)]" />
                         <div className="menu-label-group"><span className="menu-label">剧情入口</span><span className="menu-desc">用剧情作为线下模式；旧线下记录进入时可选择迁移方式</span></div>
                         <Toggle checked={storyAsOfflineMode} onChange={changeStoryAsOfflineMode} />
+                    </div>
+                    <div className="menu-item">
+                        <Sparkles size={20} className="text-[var(--c-icon)]" />
+                        <div className="menu-label-group">
+                            <span className="menu-label">自然中文对白与心声</span>
+                            <span className="menu-desc">私聊、群聊和剧情会参考近期表达，减少重复句式。保留人物口吻，不额外请求模型。</span>
+                        </div>
+                        <Toggle checked={naturalChinese} onChange={value => {
+                            setNaturalChinese(value);
+                            saveSettings({ naturalChineseEnabled: value });
+                        }} />
                     </div>
                     <div className="menu-item">
                         <Sparkles size={20} className="text-[var(--c-icon)]" />

@@ -12,7 +12,7 @@ function load(file, deps, suffix = "") {
     }).outputText;
     vm.runInNewContext(code, { module, exports: module.exports, require: name => deps[name]
         ? new Proxy(deps[name], { get: (target, key) => key in target ? target[key] : fallback[key] }) : fallback,
-        console, Error, Date, AbortController, DOMException, TextDecoder, setTimeout, clearTimeout, fetch() { throw new Error("Regression must not call paid APIs"); } });
+        console, Error, Date, AbortController, DOMException, TextEncoder, TextDecoder, setTimeout, clearTimeout, fetch() { throw new Error("Regression must not call paid APIs"); } });
     return module.exports;
 }
 
@@ -39,6 +39,7 @@ async function main() {
     const globalSettings = {};
     const shortTerm = { recentBlocks: [], truncatedHistory: history, wbActivationContext: "", unifiedRecentItems: [] };
     const deps = {
+        "./character-expression": load("lib/character-expression.ts", {}),
         "./chinese-thinking-prompt": helper,
         "./chat-storage": { loadChatSessions: () => [session], loadChatAppSettings: () => globalSettings, resolveVisionImagePromptLimit: () => 0,
             normalizeVisionImagePromptLimit: value => value || 0, resolveMeetingInviteCardConfig: () => ({ contract: "" }) },
@@ -91,6 +92,12 @@ async function main() {
     const engine = load("lib/chat-engine.ts", deps);
     const hasPrompt = result => result.llmMessages.some(message => String(message.content).includes("【内置中文思考展示提示词】"));
     const normal = await engine.buildChatPromptMessages(session, history);
+    const count = result => result.llmMessages.filter(m => m._debugMeta?.marker === "character-expression").length;
+    assert.equal(count(normal), 1);
+    globalSettings.naturalChineseEnabled = false;
+    assert.equal(count(await engine.buildChatPromptMessages(session, history)), 0);
+    delete globalSettings.naturalChineseEnabled;
+    assert.equal(count(await engine.buildChatPromptMessages(session, history, {promptProfile:{output:"plain_text"}})), 0);
     const read = (id, content, extra = {}) => ({ ...history[0], id, content, ...extra });
     const photo = read("photo", "", { mediaType: "image", mediaUrl: "asset://photo" });
     const request = read("cover", "用这张当你的朋友圈封面吧");
@@ -172,6 +179,7 @@ async function main() {
     session.participantIds = ["char"];
     const groupGlobal = await group.testBuild(session, history);
     assert.equal(hasPrompt(groupGlobal), true);
+    assert.equal(count(groupGlobal), 1);
     assert.match(groupGlobal.llmMessages.find(message => message.content.includes("【内置中文思考展示提示词】")).content, /约500字/);
     globalSettings.globalChineseThinkingPromptEnabled = false;
     assert.equal(hasPrompt(await group.testBuild(session, history)), false);

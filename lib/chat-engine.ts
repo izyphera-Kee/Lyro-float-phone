@@ -1,3 +1,4 @@
+import { applyCharacterExpression } from "./character-expression";
 import { StoryTransport } from "./story-transport";
 // lib/chat-engine.ts
 
@@ -2035,7 +2036,8 @@ export async function buildChatPromptMessages(
     if (preset && promptProfile) {
         preset = applyCustomPromptProfileToPreset(preset, promptProfile);
     }
-    const chineseThinking = resolveChineseThinkingPrompt(session, loadChatAppSettings());
+    const appSettings = loadChatAppSettings();
+    const chineseThinking = resolveChineseThinkingPrompt(session, appSettings);
     const chineseThinkingEnabled = chineseThinking.enabled
         && resolvedAppId === "chat" && !options?.appTags?.includes("offline") && !promptProfile;
     preset = withChineseThinkingPrompt(preset, chineseThinkingEnabled);
@@ -2180,7 +2182,7 @@ export async function buildChatPromptMessages(
         timeContext: promptTimeContext,
         promptTimestampOptions,
         enableVision: config.enableImageRecognition,
-        timeAware: loadChatAppSettings().timeAware,
+        timeAware: appSettings.timeAware,
         tools: toolsPrompt,
         customAppRichMediaDirectives,
         chatBilingualInstruction,
@@ -2192,6 +2194,10 @@ export async function buildChatPromptMessages(
         offlineSummaryTag: preset?.story_summary_tag?.trim() || "summary",
         nativeToolHistory: usesNativeActions,
     });
+    if (!promptProfile && resolvedAppId === "chat" && !session.isGroup) {
+        applyCharacterExpression(llmMessages, { scene: "chat", sessionId: session.id, speakers: [character.id],
+            history: promptHistory, enabled: appSettings.naturalChineseEnabled });
+    }
     if (chineseThinkingEnabled) {
         llmMessages.push({ role: "system", content: buildChineseThinkingPrompt(
             userIdentity?.name || "你", preset?.online_thinking_tag?.trim() || "thinking", [character.name],
@@ -2209,7 +2215,7 @@ export async function buildChatPromptMessages(
         });
     }
     if (!session.isGroup && !isOfflineMode && resolvedAppId === "chat") {
-        const meetingInviteConfig = resolveMeetingInviteCardConfig(loadChatAppSettings());
+        const meetingInviteConfig = resolveMeetingInviteCardConfig(appSettings);
         llmMessages.push({
             role: "system",
             content: [
