@@ -2,6 +2,7 @@
 // KV-DB persistence for Moments (朋友圈) feature.
 
 import type { MomentPost, MomentComment, AIMomentSchedule, PendingReaction } from "./moments-types";
+import { postSpellings } from "./moment-spelling";
 import { loadCharacters } from "./character-storage";
 import { kvGet, kvSet, registerKvMigration } from "./kv-db";
 import { DEFAULT_MOMENTS_BILINGUAL_PROMPT } from "./bilingual-prompt-defaults";
@@ -160,6 +161,48 @@ export function addMomentComment(comment: Omit<MomentComment, "id" | "createdAt"
     _commentsCache = [...loadAllMomentComments(), newComment];
     dbPutComment(newComment);
     return newComment;
+}
+
+// Correct labels, not authorship. A familiar ID can span posts within its own
+// circle. Legacy generated IDs are only dependable on the originating post.
+export function correctMomentGuest(commentId: string, input: string): boolean {
+    const name = input.trim();
+    const rows = loadAllMomentComments();
+    const source = rows.find(c => c.id === commentId);
+    if (!source || source.authorType !== "npc" || !source.authorId || !name || name.length > 24
+        || /[<>\x00-\x1f]/.test(name) || /^(我|本人|用户|玩家|npc|p\d+)$/i.test(name)) return false;
+    const post = loadMomentPosts().find(p=>p.id===source.postId);
+    if (!post) return false;
+    const posts = new Set(loadMomentPosts().filter(p=>p.authorId===post.authorId
+        && p.authorType===post.authorType && p.chatAccountId===post.chatAccountId
+        && p.userIdentityId===post.userIdentityId).map(p=>p.id));
+    const linked = rows.filter(c=>c.authorType==="npc" && c.authorId===source.authorId
+        && c.chatAccountId===source.chatAccountId && posts.has(c.postId)
+        && (source.face ? source.face.scope===c.face?.scope : c.postId===source.postId && !c.face));
+    const ids = new Set(linked.map(c=>c.id));
+    const touched = new Set(linked.map(c=>c.postId));
+    if (source.face && rows.some(c=>c.authorType==="npc" && c.face?.scope===source.face?.scope
+        && c.authorId!==source.authorId && c.authorName===name)) return false;
+    _commentsCache = rows.map(c=>{
+        if (!touched.has(c.postId) || c.chatAccountId!==source.chatAccountId) return c;
+        const own = ids.has(c.id);
+        const reply = c.replyToCommentId ? ids.has(c.replyToCommentId)
+            : c.replyToAuthorType==="npc" && c.replyToAuthorId===source.authorId;
+        if (!own && !reply) return c;
+        const updated = {...c,...(own && {authorName:name,confirmedName:true}),...(reply && {replyToAuthorName:name})};
+        dbPutComment(updated);
+        return updated;
+    });
+    for (const p of loadMomentPosts()) {
+        if (!touched.has(p.id)) continue;
+        const unambiguous = !source.face && !rows.some(c=>c.postId===p.id && c.authorType==="npc"
+            && c.authorId!==source.authorId && c.authorName===source.authorName);
+        const likes = p.likes.map(l=>l.authorType==="npc" && l.chatAccountId===source.chatAccountId
+            && (l.authorId===source.authorId || (unambiguous && l.authorId.startsWith("npc_like_")
+            && l.authorName===source.authorName)) ? {...l,authorName:name,confirmedName:true} : l);
+        if (likes.some((l,i)=>l!==p.likes[i])) updateMomentPost(p.id,{likes});
+    }
+    return true;
 }
 
 export function updateMomentComment(commentId: string, patch: Partial<MomentComment>): MomentComment | null {
@@ -416,9 +459,8 @@ export function getUnreadMomentsNotifications(): { authorName: string; content: 
 
     const chars = loadCharacters();
     const resolveAuthorName = (c: { authorType: string; authorId: string; authorName?: string }) => {
-        if (c.authorName) return c.authorName;
-        if (c.authorType === "character") return chars.find(ch => ch.id === c.authorId)?.name || c.authorId;
-        return c.authorId;
+        if (c.authorType === "character") return chars.find(ch => ch.id === c.authorId)?.name || c.authorName || c.authorId;
+        return c.authorName || c.authorId;
     };
 
     for (const post of posts) {
@@ -433,13 +475,15 @@ export function getUnreadMomentsNotifications(): { authorName: string; content: 
         }
 
         // Comments and replies
+        let labels: ReturnType<typeof postSpellings> | undefined;
         const comments = loadMomentComments(post.id);
         for (const c of comments) {
             if (c.authorType === "user") continue;
             const ts = new Date(c.createdAt).getTime();
             if (ts <= lastSeen) continue;
 
-            const name = resolveAuthorName(c);
+            const name = c.authorType==="npc" && !c.confirmedName && !c.chatAccountId && c.replyToAuthorType==="user"
+                ? (labels ??= postSpellings(post,chars)).spelling(resolveAuthorName(c)) : resolveAuthorName(c);
 
             // Comment on user's post
             if (userPostIds.has(post.id) && !c.replyToAuthorId) {

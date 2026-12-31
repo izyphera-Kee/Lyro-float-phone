@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { ownerSpellings } from "@/lib/moment-spelling";
+import { loadCharacters } from "@/lib/character-storage";
 import { quietFace, visitors, type Visitor } from "@/lib/familiar-faces";
 import { pathsChanged, readPaths, findPath, savePath, type Path } from "@/lib/life-path";
 import { loadChatScope, resolveChatScopeUserIdentity, characterMatchesChatScope } from "@/lib/chat-scope-storage";
@@ -21,7 +23,10 @@ function useBook(owner: string, identity?: string) {
     const enabled = !scope.chatAccountId && (owner==="user"
         ? !scope.userIdentityId || identity===scope.userIdentityId
         : characterMatchesChatScope(owner,scope));
-    return {people:enabled ? visitors(owner,identity) : []};
+    const people = enabled ? visitors(owner,identity) : [];
+    if (owner==="user" || !people.length) return {people};
+    const names = ownerSpellings(owner,loadCharacters());
+    return {people:people.map(p=>p.confirmedName ? p : {...p,name:names.spelling(p.name)})};
 }
 
 function Portrait({person}:{person:Visitor}) {

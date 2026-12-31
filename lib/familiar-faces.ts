@@ -1,3 +1,4 @@
+import { spellingRule, momentNames } from "./moment-names";
 import { audienceCheck, visit } from "./shared-visitors";
 import { loadCharacters } from "./character-storage";
 import { getCharacterWorldGroupId } from "./character-world-storage";
@@ -32,6 +33,7 @@ function circle(owner: string, identity?: string) {
 type Circle = ReturnType<typeof circle>;
 export type Visitor = {
     name: string; id: string; face: FamiliarFace; count: number;
+    confirmedName?: boolean;
     notes: { what: string; said: string; at: string; reply?: string }[];
 };
 
@@ -56,7 +58,7 @@ function collect(c: Circle, book=false) {
     const people = new Map<string,Visitor>();
     for (const m of rows) {
         const person: Visitor = people.get(m.authorId) || {
-            name:m.authorName!, id:m.authorId, face:m.face!, count:0, notes:[],
+            name:m.authorName!, id:m.authorId, confirmedName:m.confirmedName, face:m.face!, count:0, notes:[],
         };
         people.set(m.authorId,person);
         person.count++;
@@ -93,10 +95,10 @@ export function knownFriends(owner: string, identity?: string) {
 }
 
 type Ask = (id: string, instruction: string, data: unknown) => Promise<unknown>;
-type Line = {name?: unknown; text?: unknown; tie?: unknown; voice?: unknown;
+type Line = {who?: unknown; name?: unknown; text?: unknown; tie?: unknown; voice?: unknown;
     recent?: unknown; attitude?: unknown; to?: unknown; like?: unknown};
-const instruction = `写发布者朋友圈里普通熟人的互动。circle是发布者公开的职业与社交背景，按它构思合情合理的关系，没有就根据动态自然推断，避免硬编职业。只根据公开素材，昵称有生活气息，符合职业圈子和时代。熟人沿用原名、身份、说话习惯，能记起公开对话，互相认识的人能接话、拆台、打圆场。有自己的工作和烦恼，近况要有延续和变化。对玩家可亲近、保留、误解或慢慢改观，不要全员讨好。通过语气和小动作体现，别自报人设。偶尔顺着公开细节露出值得追问的小线索，允许被解释或否认，不能凭空宣布秘密、感情变动、伤亡或重大转折，不能替玩家或主角做决定。勿冒充主角。允许沉默。
-只返回 {"people":[{"name":"昵称","tie":"和发布者的具体关系","voice":"性格和口吻","recent":"本人最近在忙什么","attitude":"对玩家目前的态度，无接触时留空","text":"口语短评","to":"仅接本批前一人时填其昵称，否则空","like":false}]}。昵称限18字，每项资料限48字，评论限120字。`;
+const instruction = spellingRule + "回访熟人用 familiar 里的 who 编号，昵称无需重写。新人不填 who。" + `写发布者朋友圈里普通熟人的互动。circle是发布者公开的职业与社交背景，按它构思合情合理的关系，没有就根据动态自然推断，避免硬编职业。只根据公开素材，昵称有生活气息，符合职业圈子和时代。熟人沿用原名、身份、说话习惯，能记起公开对话，互相认识的人能接话、拆台、打圆场。有自己的工作和烦恼，近况要有延续和变化。对玩家可亲近、保留、误解或慢慢改观，不要全员讨好。通过语气和小动作体现，别自报人设。偶尔顺着公开细节露出值得追问的小线索，允许被解释或否认，不能凭空宣布秘密、感情变动、伤亡或重大转折，不能替玩家或主角做决定。勿冒充主角。允许沉默。
+只返回 {"people":[{"who":"回访编号或空串","name":"昵称","tie":"和发布者的具体关系","voice":"性格和口吻","recent":"本人最近在忙什么","attitude":"对玩家目前的态度，无接触时留空","text":"口语短评","to":"仅接本批前一人时填其昵称，否则空","like":false}]}。昵称限18字，每项资料限48字，评论限120字。`;
 
 function describe(p: Visitor) {
     const {tie,voice,recent,attitude} = p.face;
@@ -130,10 +132,9 @@ export async function writeVisitors(post: MomentPost, ask: Ask, parentId?: strin
     // A world-only task may invite a mutual friend, never a stranger.
     if (!c.matches(live) || !c.matches(post)) return [];
     const people = collect(c);
-    const byName = new Map(people.map(p=>[norm(p.name),p]));
     const quiet = new Set(readPaths().quietFaces);
     const active = people.filter(p=>!quiet.has(p.id));
-    const returning = target && byName.get(norm(target));
+    const returning = original && people.find(p=>p.id===original.authorId);
     if (returning && quiet.has(returning.id)) return [];
     const cast = parent ? (returning ? [returning] : []) : active.slice(0,3);
     if (!parent && active.length>3) cast.push(active[3+Math.floor(Math.random()*(active.length-3))]);
@@ -145,7 +146,7 @@ export async function writeVisitors(post: MomentPost, ask: Ask, parentId?: strin
     const history = earlier();
     const background = () => c.world ? findPath(c.owner,c.world)?.circleHint : undefined;
     const request = {author:actor?.name || player,player,post:post.content.slice(0,500),photo:post.photoDescription?.slice(0,150),
-        circle:background(),earlier:history, familiar:cast.map(describe), target, previous:original?.content.slice(0,160),reply:parent?.content.slice(0,180)};
+        circle:background(),earlier:history, familiar:cast.map((person,i)=>({...describe(person),who:"v"+i})), target, previous:original?.content.slice(0,160),reply:parent?.content.slice(0,180)};
     const result = await ask(c.player ? "" : c.owner, instruction+plan,request) as {people?: Line[]};
     if (!Array.isArray(result?.people) || !enabled()) return [];
 
@@ -172,26 +173,37 @@ export async function writeVisitors(post: MomentPost, ask: Ask, parentId?: strin
     const path = c.world && findPath(c.owner,c.world);
     const added: MomentComment[] = [];
     const likes = [...current.likes];
+    const names = momentNames([...denied], latest.map(v=>v.name), [request.circle || ""]);
+    const aliases = new Map<string,string>();
     for (const item of result.people.slice(0,parent ? 1 : c.player ? 2 : 3)) {
-        const name = field(target || item?.name,18), text = field(item?.text,160);
+        const tag = field(item?.who,8);
+        const selected = parent ? returning : cast.find((_p,i)=>tag==="v"+i);
+        if (!parent && item?.who && !selected) continue;
+        const raw = field(item?.name,18);
+        const name = field(target || selected?.name || names.guest(raw),18), text = field(item?.text,160);
         const key = norm(name);
         if (!key || denied.has(key) || /[:：@＠]/.test(name) || (text && [...now,...added].some(m=>m.content===text))) continue;
-        const old = latest.find(v=>norm(v.name)===key);
+        const matches = latest.filter(v=>norm(v.name)===key);
+        if (!selected && (matches.length>1 || (matches.length && !parent && norm(raw)!==key))) continue;
+        const old = selected || matches[0];
         if (old && (blocked.has(old.id) || !cast.some(v=>v.id===old.id))) continue;
         const face: FamiliarFace = {scope:c.scope,tie:old?.face.tie || field(item?.tie,48),
             voice:old?.face.voice || field(item?.voice,48), recent:field(item?.recent,48) || old?.face.recent || "",
             attitude:field(item?.attitude,48) || old?.face.attitude || ""};
         if (path && excluded(path,[name,text,face.tie,face.voice,face.recent,face.attitude].join(" "))) continue;
         const authorName = old?.name || name;
-        const authorId = old?.id || "face_"+(crypto.randomUUID?.() ?? Date.now()+"_"+Math.random().toString(36).slice(2));
-        const actorFields = {authorType:"npc" as const,authorId,authorName};
+        const authorId = old?.id || original?.authorId || "face_"+(crypto.randomUUID?.() ?? Date.now()+"_"+Math.random().toString(36).slice(2));
+        const actorFields = {authorType:"npc" as const,authorId,authorName,
+            ...((old?.confirmedName || original?.confirmedName) && {confirmedName:true})};
         denied.add(key);
         if (!parent && !c.player && item?.like===true && !likes.some(l=>l.authorType==="npc" && norm(l.authorName||"")===key))
             likes.push({...actorFields,createdAt:new Date().toISOString()});
         if (!text) continue;
         const to = field(item?.to,18);
-        const reply = parent || (to ? added.find(m=>norm(m.authorName!)===norm(to)) : undefined);
+        const reply = parent || (to ? added.find(m=>norm(m.authorName!)===(aliases.get(norm(to)) || norm(to))) : undefined);
         if (to && !reply) continue;
+        if (raw && !selected) aliases.set(norm(raw),key);
+        if (tag && selected) aliases.set(norm(tag),key);
         added.push(addMomentComment({postId:post.id,...actorFields,face,content:text,
             ...(reply && {replyToCommentId:reply.id,replyToAuthorId:reply.authorId,replyToAuthorType:reply.authorType,
                 replyToAuthorName:parent ? player : reply.authorName})}));
