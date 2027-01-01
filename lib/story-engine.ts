@@ -26,6 +26,7 @@ import { STORY_PARSER_VERSION } from "./story-parser";
 import { loadStoryGlobalSettings, loadStorySessions, loadStoryMessages, updateStoryRenderCache, resolveActiveStorySchemes, type StoryCharacterSettings, type StoryGlobalSettings, type StoryIllustration, type StoryMessage } from "./story-storage";
 import { buildStoryIllustrationMessages, readStoryIllustration, storyIllustrationSettingsForRound, stripStoryIllustrationBlock } from "./story-illustration";
 import { loadChatAppSettings, type ChatMessage } from "./chat-storage";
+import { proseScope, withProse } from "./story-style-scope";
 import { applyCharacterExpression } from "./character-expression";
 import { MacroEngine } from "./macro-engine";
 import { formatCharacterRelationsForPrompt } from "./character-world-storage";
@@ -298,6 +299,7 @@ export async function generateStoryCompletion(
   const effectiveContextExcludedTags = options?.sessionContextExcludedTags?.trim() || DEFAULT_STORY_CONTEXT_EXCLUDED_TAGS;
   const cast = storyCast(characterId, history, options);
   const scope = loadChatScope();
+  const shelfScope = typeof indexedDB === "undefined" ? null : proseScope(characterId, character.name, cast.session);
   const illustrationSettings = storyIllustrationSettingsForRound(options?.globalSettings?.illustration, options?.round);
   const prepareMessages = async () => {
     const messages = await buildStoryPromptMessages(
@@ -381,6 +383,10 @@ export async function generateStoryCompletion(
       throwIfAborted(options?.signal);
       used = route;
       sent = storyRequest(messages, route, route === apiConfig ? options?.settings?.modelFamily : "auto");
+      if (shelfScope && loadChatAppSettings().naturalChineseEnabled !== false) {
+        sent = await withProse(sent, route.defaultModel, shelfScope, options?.round ?? history.filter(m=>m.role==="assistant").length);
+        throwIfAborted(options?.signal);
+      }
       let receivedDelta = false;
       let receivedReasoning = false;
       try {
@@ -707,8 +713,12 @@ export async function previewStoryPromptPayload(
   if (illustrationSettings) {
     llmMessages.push(...illustrationRules(illustrationSettings, characterId, cast.ids));
   }
+  const request = storyRequest(llmMessages, apiConfig, options?.settings?.modelFamily);
+  const preview = typeof indexedDB !== "undefined" && loadChatAppSettings().naturalChineseEnabled !== false
+    ? await withProse(request, apiConfig.defaultModel, proseScope(characterId,character.name,cast.session), options?.round ?? history.filter(m=>m.role==="assistant").length)
+    : request;
   return {
-    messages: previewMessagesForApi(apiConfig, preset, storyRequest(llmMessages, apiConfig, options?.settings?.modelFamily)),
+    messages: previewMessagesForApi(apiConfig, preset, preview),
     characterName: character.name,
     model: apiConfig.defaultModel,
     presetName: preset?.name || "默认预设",
