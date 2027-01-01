@@ -34,6 +34,7 @@ export type MomentPost = {
 export type MomentLike = {
     authorType: "user" | "character" | "npc";
     authorId: string;
+    confirmedName?: boolean;
     authorName?: string;            // display name for NPC (no characterId)
     chatAccountId?: string;
     createdAt: string;
@@ -57,6 +58,7 @@ export type MomentComment = {
     postId: string;
     authorType: "user" | "character" | "npc";
     authorId: string;
+    confirmedName?: boolean;
     authorName?: string;            // display name for NPC (no characterId)
     chatAccountId?: string;
     content: string;

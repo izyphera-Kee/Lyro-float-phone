@@ -1,5 +1,6 @@
 "use client";
 
+import { postSpellings } from "@/lib/moment-spelling";
 import { FaceDialog } from "./familiar-book";
 import { neighborAvatar } from "./neighbor-avatar";
 
@@ -14,6 +15,7 @@ import {
     loadMomentsConfig,
     updateMomentPost,
     updateMomentComment,
+    correctMomentGuest,
     deleteMomentCommentThread,
 } from "@/lib/moments-storage";
 import { loadUserIdentities, resolveUserIdentity } from "@/lib/settings-storage";
@@ -80,6 +82,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
         },
     } : {};
     const [editingComment, setEditingComment] = useState<MomentComment | null>(null);
+    const [guestName, setGuestName] = useState("");
     const [commentDraft, setCommentDraft] = useState("");
     const [deleteCommentTarget, setDeleteCommentTarget] = useState<MomentComment | null>(null);
     const [favoriteNotice, setFavoriteNotice] = useState("");
@@ -122,6 +125,21 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     // 朋友圈中的用户头像与主页、消息列表共用同一份用户资料头像。
     const userIdentity = resolveChatAccountUserIdentity(post.chatAccountId);
 
+    const guestLabel = useMemo(() => {
+        if (!comments.some(c=>c.authorType==="npc") && !post.likes.some(l=>l.authorType==="npc")) return (_id:string, name:string)=>name;
+        const names = postSpellings(post, chars);
+        const confirmed = new Set([...comments,...post.likes].filter(r=>r.authorType==="npc" && r.confirmedName).map(r=>r.authorName));
+        const labels = new Map<string,string>();
+        for (const row of [...comments,...post.likes]) {
+            if (row.authorType!=="npc" || !row.authorName) continue;
+            const name = row.authorName;
+            const label = row.chatAccountId || confirmed.has(name) ? name : names.spelling(name);
+            labels.set(row.authorId,label);
+            labels.set(name,label);
+        }
+        return (id:string, name:string)=>labels.get(id) || labels.get(name) || name;
+    }, [post,comments,chars]);
+
     const getCharName = (charId: string): string => {
         return chars.find(c => c.id === charId)?.name ?? "未知";
     };
@@ -131,12 +149,21 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
     };
 
     const getAuthorName = (authorType: "user" | "character" | "npc", authorId: string, authorName?: string, chatAccountId?: string): string => {
-        if (authorType === "npc") return authorName!;
+        if (authorType === "npc") return guestLabel(authorId,authorName || "访客");
         return authorType === "user" ? (resolveChatAccountUserIdentity(chatAccountId)?.name ?? userIdentity?.name ?? "我") : getCharName(authorId);
     };
 
+    const commentById = useMemo(()=>new Map(comments.map(c=>[c.id,c])),[comments]);
+    const replyLabel = (row: MomentComment) => {
+        const parent = row.replyToCommentId && commentById.get(row.replyToCommentId);
+        if (parent) return getAuthorName(parent.authorType,parent.authorId,parent.authorName,parent.chatAccountId);
+        return row.replyToAuthorId
+            ? getAuthorName(row.replyToAuthorType || "character",row.replyToAuthorId,row.replyToAuthorName)
+            : null;
+    };
+
     const getAuthorAvatar = (authorType: "user" | "character" | "npc", authorId: string, chatAccountId?: string, nickname?: string): string | null => {
-        if (authorType === "npc") return neighborAvatar(nickname || authorId);
+        if (authorType === "npc") return neighborAvatar(guestLabel(authorId,nickname || authorId));
         return authorType === "user" ? (resolveChatAccountUserIdentity(chatAccountId)?.avatarUrl ?? userIdentity?.avatarUrl ?? null) : getCharAvatar(authorId);
     };
 
@@ -212,6 +239,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
 
     const openCommentEditor = (comment: MomentComment) => {
         setEditingComment(comment);
+        setGuestName(comment.authorType==="npc" ? guestLabel(comment.authorId,comment.authorName || "") : "");
         setCommentDraft(comment.content);
     };
 
@@ -219,7 +247,13 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
         if (!editingComment) return;
         const content = commentDraft.trim();
         if (!content) return;
-        updateMomentComment(editingComment.id, { content });
+        if (editingComment.authorType==="npc"
+            && (guestName.trim()!==editingComment.authorName || guestName.trim()!==guestLabel(editingComment.authorId,editingComment.authorName || ""))
+            && !correctMomentGuest(editingComment.id,guestName)) {
+            window.alert("请检查署名是否为空、过长或与圈内另一位熟人重名。");
+            return;
+        }
+        if (content!==editingComment.content) updateMomentComment(editingComment.id, { content });
         setEditingComment(null);
         setCommentDraft("");
         setComments(loadMomentComments(post.id));
@@ -647,6 +681,11 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                             <h3 className="modal-title">编辑评论</h3>
                         </div>
                         <div className="modal-body feed-post-edit-body" data-ui="modal-body">
+                            {editingComment.authorType==="npc" && <label className="feed-post-edit-field">
+                                <span>评论署名</span>
+                                <input className="ui-input" maxLength={24} value={guestName} onChange={e=>setGuestName(e.target.value)} />
+                                <small>{editingComment.face ? "同步更正本圈这位熟人的署名和回复称呼" : "同步更正本条动态里关联的署名和回复称呼"}</small>
+                            </label>}
                             <label className="feed-post-edit-field">
                                 <span>评论内容</span>
                                 <textarea
@@ -741,9 +780,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                             {commentThreads.map(({ root, replies }) => {
                                 const rootName = getAuthorName(root.authorType, root.authorId, root.authorName, root.chatAccountId);
                                 const rootAvatar = getAuthorAvatar(root.authorType, root.authorId, root.chatAccountId, root.authorName);
-                                const rootReplyName = root.replyToAuthorId
-                                    ? getAuthorName(root.replyToAuthorType || "character", root.replyToAuthorId, root.replyToAuthorName)
-                                    : null;
+                                const rootReplyName = replyLabel(root);
 
                                 return (
                                     <div key={root.id} className="feed-comment feed-comment-root w-full">
@@ -827,9 +864,7 @@ export function MomentPostCard({ post, onUpdate, onRequestDelete, onOpenCommentC
                                                 {replies.map((reply) => {
                                                     const replyName = getAuthorName(reply.authorType, reply.authorId, reply.authorName, reply.chatAccountId);
                                                     const replyAvatar = getAuthorAvatar(reply.authorType, reply.authorId, reply.chatAccountId, reply.authorName);
-                                                    const replyTargetName = reply.replyToAuthorId
-                                                        ? getAuthorName(reply.replyToAuthorType || "character", reply.replyToAuthorId, reply.replyToAuthorName)
-                                                        : null;
+                                                    const replyTargetName = replyLabel(reply);
                                                     return (
                                                         <div
                                                             key={reply.id}

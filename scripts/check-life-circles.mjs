@@ -8,13 +8,15 @@ import {runInNewContext} from "node:vm";
 const dir=mkdtempSync(join(tmpdir(),"circle-"));
 process.on("exit",()=>rmSync(dir,{recursive:true,force:true}));
 const ver=parseInt(JSON.parse(readFileSync("node_modules/typescript/package.json")).version);
-const sources=["lib/circle-friends","lib/shared-visitors","lib/familiar-faces","lib/life-path","lib/life-engine","lib/character-world-storage","lib/moments-storage","lib/diary-entry-storage","lib/diary-entry-types","lib/short-term-memory-records","lib/native-timeline-key","components/chat/neighbor-avatar"];
+import * as phonetics from "pinyin-pro";
+const sources=["lib/moment-names","lib/circle-friends","lib/shared-visitors","lib/familiar-faces","lib/life-path","lib/life-engine","lib/character-world-storage","lib/moments-storage","lib/diary-entry-storage","lib/diary-entry-types","lib/short-term-memory-records","lib/native-timeline-key","components/chat/neighbor-avatar"];
 execFileSync(process.execPath,["node_modules/typescript/bin/tsc",...(ver>=6?["--ignoreConfig"]:[]),"--noCheck","--noResolve","--module","commonjs","--target","es2022","--rootDir",".","--outDir",dir,...sources.map(s=>s+".ts")],{stdio:"inherit"});
 const db=new Map(),noop=()=>{}, people=["a","b","c"].map(id=>({id,name:id,persona:id}));
 const worlds=[["world_default",["a","b"]],["far",["c"]]].map(([id,memberIds])=>({id,name:id,memberIds,relations:[],userIdentityIds:[],userNodes:{}}));
 db.set("ai_phone_character_worlds_v1",JSON.stringify(worlds));
 let response={}, calls=0, last="", request;
 const mocks={
+ "pinyin-pro":phonetics,
  "./kv-db": {kvGet:k=>db.get(k),kvSet:(k,v)=>db.set(k,v),registerKvMigration:noop,registerDynamicPrefix:noop},
  "./character-storage":{loadCharacters:()=>people},
  "./chat-storage":{loadChatContacts:()=>people.map(c=>({characterId:c.id})),loadChatSessions:()=>[{id:"s",contactId:"a"}],loadChatMessages:()=>[{role:"user",content:"private"},{role:"user",content:"retracted",isRetracted:true}]},
@@ -36,7 +38,7 @@ function load(path) {
  mocks["./"+path.split("/").pop()]=exports;
  return exports;
 }
-load("lib/native-timeline-key");load("lib/diary-entry-types");
+load("lib/moment-names");load("lib/native-timeline-key");load("lib/diary-entry-types");
 const memory=load("lib/short-term-memory-records"), diary=load("lib/diary-entry-storage");
 const entry=diary.createDiaryEntry({characterId:"a",characterName:"A",title:"old",body:"old",blocks:[]});
 const keeper=diary.createDiaryEntry({characterId:"a",characterName:"A",title:"keep",body:"keep",blocks:[]});
@@ -132,10 +134,10 @@ const beforeRepeat=calls;
 await engine.familiarComments(cast,askKai.id,"Kai");assert.equal(calls,beforeRepeat);
 store.addMomentComment({postId:cast.id,authorType:"user",authorId:"user",chatAccountId:"alt",replyToCommentId:reply.id,content:"not public"});
 const follow=host("a","next rehearsal");
-response={people:[{name:"Kai",text:"thanks again"},{name:"a",text:"fake"},{name:"Someone",text:"bad"}]};
+response={people:[{who:"v0",name:"Wrong spelling",text:"thanks again"},{name:"a",text:"fake"},{name:"Someone",text:"bad"}]};
 interactions=await engine.familiarComments(follow);
 assert(last.includes("grateful") && last.includes("was it blue?") && !last.includes("not public"));
-assert.equal(interactions.length,1);assert.equal(interactions[0].authorId,first.authorId);
+assert.equal(interactions.length,1);assert.equal(interactions[0].authorId,first.authorId);assert.equal(interactions[0].authorName,"Kai");
 assert.equal(faces.visitors("a").find(v=>v.id===first.authorId).count,3);
 response={people:[kai]};const [separate]=await engine.familiarComments(other);
 assert(!last.includes("bandmate")&&!last.includes("back to work")&&!last.includes("local band"));

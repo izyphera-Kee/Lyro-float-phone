@@ -4,6 +4,8 @@
 // Prompts are assembled through the shared assemblePromptPayload() pipeline,
 // ensuring full character settings, world books, long-term memory, and user persona.
 
+import { momentNames, spellingRule } from "./moment-names";
+import { declaredNames, postSpellings } from "./moment-spelling";
 import { readPaths } from "./life-path";
 import { writeVisitors } from "./familiar-faces";
 import { familiarComments, lifeMessages, lifeBusy, replyToNeighbor, runCircle, scheduleCircle, tickLife } from "./life-engine";
@@ -16,7 +18,6 @@ import {
     findRecentDuplicateMomentPost,
     toggleMomentLike,
     loadMomentPosts,
-    saveMomentPosts,
     loadMomentComments,
     getOrCreateSchedule,
     updateScheduleAfterPost,
@@ -35,6 +36,7 @@ import {
     loadApiConfigs,
     loadPresets,
     loadWorldBooks,
+    loadUserIdentities,
     loadRegexes,
 } from "./settings-storage";
 import { loadChatScope, resolveChatScopeUserIdentity } from "./chat-scope-storage";
@@ -465,7 +467,7 @@ async function buildNPCReactionMessages(
     const llmMessages = assemblePromptPayload(input);
 
     llmMessages.push(await buildMomentSnapshotMessage(post, character.id, apiConfig, "npc_reaction_post"));
-    llmMessages.push({role:"user",content:"只写普通熟人的互动，偶尔有新人。根据公开动态里的细节现写，口吻有区别，不冒充任何主角或用户，不泄露私聊。沿用原点赞和评论格式。"});
+    llmMessages.push({role:"user",content:spellingRule+"只写普通熟人的互动，偶尔有新人。根据公开动态里的细节现写，口吻有区别，不冒充任何主角或用户，不泄露私聊。沿用原点赞和评论格式。"});
 
     return {
         messages: llmMessages,
@@ -511,6 +513,7 @@ async function generateNPCReactionsViaLLM(
         if (created.length) triggerCharacterReplyIfNeeded(post,created);
         return;
     }
+    const scope = JSON.stringify(loadChatScope());
     const result = await buildNPCReactionMessages(post, character);
     if (!result) return;
 
@@ -521,7 +524,20 @@ async function generateNPCReactionsViaLLM(
     if (!responseText) return;
 
     const chars = loadCharacters();
+    const owner = chars.find(c=>c.id===character.id);
+    if (!owner || scope!==JSON.stringify(loadChatScope()) || !loadMomentPosts().includes(post)) return;
     const userDisplayName = getUserName(character.id);
+    const visible = getVisibleMomentCommentsForCharacter(post, character.id, loadMomentComments(post.id));
+    const npcRows = visible.filter(m=>m.authorType==="npc" && m.authorName && !m.face && m.chatAccountId===post.chatAccountId);
+    const names = momentNames([userDisplayName,...chars.map(c=>c.name),...loadUserIdentities().map(u=>u.name)],
+        npcRows.map(m=>m.authorName!),post.authorType==="character" && owner.id===post.authorId && !post.chatAccountId
+            ? declaredNames(owner) : []);
+    const ids = new Map<string,string>();
+    const npcId = (name: string, prefix: string) => {
+        const key = normalizeIdentityName(name);
+        if (!ids.has(key)) ids.set(key,prefix+"_"+(crypto.randomUUID?.() ?? Date.now()+"_"+Math.random().toString(36).slice(2)));
+        return ids.get(key)!;
+    };
     const findCharacterByName = (name: string) => {
         const normalized = normalizeIdentityName(name);
         if (!normalized) return undefined;
@@ -541,7 +557,7 @@ async function generateNPCReactionsViaLLM(
         return {
             actor: {
                 authorType: "npc" as const,
-                authorId: `${npcIdPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                authorId: npcId(name,npcIdPrefix),
                 authorName: name,
             },
             displayName: name,
@@ -572,20 +588,21 @@ async function generateNPCReactionsViaLLM(
     const likeMatch = responseText.match(/\[NPC点赞\]\s*([\s\S]*?)\s*\[\/NPC点赞\]/);
     if (likeMatch) {
         const likeNames = likeMatch[1].split(/[,，]/).map(n => n.trim()).filter(Boolean);
-        const posts = loadMomentPosts();
-        const p = posts.find(pp => pp.id === post.id);
+        const p = loadMomentPosts().find(pp => pp.id === post.id);
         if (p) {
-            for (const name of likeNames) {
-                if (!validNeighbor(name)) continue;
+            const likes = [...p.likes];
+            for (const raw of likeNames) {
+                const name = names.guest(raw);
+                if (!name || !validNeighbor(name)) continue;
                 const { actor } = resolveGeneratedMomentActor(name, "npc_like");
                 if (!isGeneratedActorAllowed(actor)) continue;
-                if (hasSameLike(p.likes, actor)) continue;
-                p.likes.push({
+                if (hasSameLike(likes, actor)) continue;
+                likes.push({
                     ...actor,
                     createdAt: new Date().toISOString(),
                 });
             }
-            saveMomentPosts(posts);
+            if (likes.length!==p.likes.length) updateMomentPost(p.id,{likes});
         }
     }
 
@@ -624,7 +641,7 @@ async function generateNPCReactionsViaLLM(
             replyToAuthorType: "user" | "character" | "npc";
             replyToAuthorName: string;
         } | null => {
-            const targetName = replyToName.trim();
+            const targetName = names.reply(replyToName.trim());
             if (!targetName) return null;
             const replyToCommentId = npcNameToCommentId.get(targetName) || undefined;
             if (normalizeIdentityName(targetName) === normalizeIdentityName(userDisplayName)) {
@@ -664,9 +681,11 @@ async function generateNPCReactionsViaLLM(
                 console.warn(`[Moments] Skipping NPC reply to non-existent commenter: "${targetName}"`);
                 return null;
             }
+            const parent = [...existingComments,...npcCommentsCreated].find(m=>m.id===replyToCommentId);
+            if (!parent || parent.authorType!=="npc") return null;
             return {
                 replyToCommentId,
-                replyToAuthorId: targetName,
+                replyToAuthorId: parent.authorId,
                 replyToAuthorType: "npc",
                 replyToAuthorName: targetName,
             };
@@ -680,7 +699,7 @@ async function generateNPCReactionsViaLLM(
             // Try "昵称 回复 被回复者: 内容" format first
             const replyMatch = line.match(/^(.+?)\s+回复\s+(.+?)\s*[:：]\s*(.+)$/);
             if (replyMatch) {
-                const name = replyMatch[1].trim();
+                const name = names.guest(replyMatch[1].trim());
                 const replyToName = replyMatch[2].trim();
                 const content = replyMatch[3].trim();
                 if (!name || !content || !validNeighbor(name)) continue;
@@ -713,7 +732,7 @@ async function generateNPCReactionsViaLLM(
 
             if (idx <= 0) continue;
 
-            const name = line.slice(0, idx).trim();
+            const name = names.guest(line.slice(0, idx).trim());
             let content = line.slice(idx + 1).trim();
             if (!name || !content || !validNeighbor(name)) continue;
             const { actor, displayName } = resolveGeneratedMomentActor(name, "npc");
@@ -836,10 +855,12 @@ async function generateAIComment(post: MomentPost, character: Character): Promis
     const chars = loadCharacters();
     const existingComments = getVisibleMomentCommentsForCharacter(post, character.id, loadMomentComments(post.id));
 
+    const replyNames = momentNames([userName,...chars.map(c=>c.name)],
+        existingComments.filter(m=>m.authorType==="npc").map(m=>m.authorName || ""));
     // Check if the AI wants to reply to a specific commenter: [回复 昵称] 内容
     const replyMatch = /^\[回复\s*(.+?)\]\s*(.+)/s.exec(cleaned);
     if (replyMatch) {
-        const replyToName = replyMatch[1].trim();
+        const replyToName = replyNames.reply(replyMatch[1].trim());
         const replyContent = replyMatch[2].replace(/\[\/回复[）)\]]*\]?/g, "").trim();
         if (replyContent) {
             let replyToAuthorType: "user" | "character" | "npc" = "npc";
@@ -874,9 +895,11 @@ async function generateAIComment(post: MomentPost, character: Character): Promis
                     return cName === replyToName;
                 });
             if (latestByTarget) {
-                if (latestByTarget.authorType==="npc") replyToAuthorId = latestByTarget.authorId;
-            replyToCommentId = latestByTarget.id;
-            }
+                if (replyToAuthorType==="user" && latestByTarget.authorType!=="user") return false;
+                replyToAuthorType = latestByTarget.authorType;
+                replyToAuthorId = latestByTarget.authorId;
+                replyToCommentId = latestByTarget.id;
+            } else if (replyToAuthorType==="npc") return false;
 
             addMomentComment({
                 postId: post.id,
@@ -918,6 +941,8 @@ async function generateTargetedNPCReply(
     if (readPaths().familiar && !post.chatAccountId && !triggeringComment.chatAccountId) {
         return (await familiarComments(post,triggeringComment.id,targetNpcName)).length>0;
     }
+    const source = loadMomentComments(post.id).find(row=>row.id===triggeringComment.replyToCommentId);
+    if (!source || source.authorType!=="npc" || source.authorName!==targetNpcName) return false;
     const resolved = await resolveAssemblerInput(character.id, "npc_reply");
     if (!resolved) return false;
 
@@ -956,13 +981,16 @@ async function generateTargetedNPCReply(
         .trim();
 
     if (!cleaned || cleaned.includes("[不回复]")) return false;
+    const current = loadMomentComments(post.id);
+    if (!current.includes(source) || !current.includes(triggeringComment)) return false;
 
     const userName = getUserName(character.id);
     addMomentComment({
         postId: post.id,
         authorType: "npc",
-        authorId: `npc_reply_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        authorId: source.authorId,
         authorName: targetNpcName,
+        ...(source.confirmedName && {confirmedName:true}),
         content: cleaned,
         replyToCommentId: triggeringComment.id,
         replyToAuthorId: "user",
@@ -992,7 +1020,6 @@ async function triggerCharacterReply(
 
     // Check reply cap
     const existingComments = loadMomentComments(post.id);
-    const visibleExistingComments = getVisibleMomentCommentsForCharacter(post, characterId, existingComments);
     const charReplyCount = existingComments.filter(
         c => c.authorType === "character" && c.authorId === characterId && c.replyToCommentId
     ).length;
@@ -1042,8 +1069,11 @@ async function triggerCharacterReply(
     let repliedAny = false;
     let repliedToUser = false;
 
+    const current = getVisibleMomentCommentsForCharacter(post, characterId, loadMomentComments(post.id));
+    const replyNames = momentNames([getUserName(characterId),...loadCharacters().map(c=>c.name)],
+        current.filter(m=>m.authorType==="npc").map(m=>m.authorName || ""));
     while ((match = replyPattern.exec(replyText)) !== null) {
-        const replyToName = match[1].trim();
+        const replyToName = replyNames.reply(match[1].trim());
         const content = match[2].replace(/\[\/回复[）)\]]*\]?/g, "").trim();
         if (!content) continue;
 
@@ -1071,7 +1101,7 @@ async function triggerCharacterReply(
         }
 
         // Find the latest comment by this person to get replyToCommentId
-        const latestByTarget = [...visibleExistingComments, ...visibleNewComments]
+        const latestByTarget = [...current, ...visibleNewComments.filter(m=>current.includes(m))]
             .reverse()
             .find(c => {
                 const cName = c.authorType === "user"
@@ -1086,10 +1116,10 @@ async function triggerCharacterReply(
                 console.warn(`[Moments] Skipping character reply to fake user target: "${replyToName}"`);
                 continue;
             }
-            if (latestByTarget.authorType==="npc") replyToAuthorId = latestByTarget.authorId;
+            replyToAuthorType = latestByTarget.authorType;
+            replyToAuthorId = latestByTarget.authorId;
             replyToCommentId = latestByTarget.id;
-        } else if (replyToAuthorType === "user") {
-            console.warn(`[Moments] Skipping character reply to user without existing target: "${replyToName}"`);
+        } else if (replyToAuthorType !== "character") {
             continue;
         }
 
@@ -1569,8 +1599,14 @@ async function executeReactionTask(task: PendingReaction) {
                 ? allComments.find(c => c.id === task.triggeringCommentIds![0])
                 : undefined;
             if (!triggeringComment) return;
-            const didReply = await generateTargetedNPCReply(post, ownerChar, triggeringComment, task.targetNpcName);
-            if (didReply) sendBrowserNotification("朋友圈", { body: `${task.targetNpcName} 回复了你的评论` });
+            const parent = allComments.find(c=>c.id===triggeringComment.replyToCommentId);
+            if (parent?.authorType!=="npc" || !parent.authorName) return;
+            const didReply = await generateTargetedNPCReply(post, ownerChar, triggeringComment, parent.authorName);
+            if (didReply) {
+                const label = parent.confirmedName || parent.chatAccountId ? parent.authorName
+                    : postSpellings(post,loadCharacters()).spelling(parent.authorName);
+                sendBrowserNotification("朋友圈", { body: `${label} 回复了你的评论` });
+            }
             break;
         }
     }

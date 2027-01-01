@@ -1,3 +1,4 @@
+import { momentNames, spellingRule } from "./moment-names";
 import { tickFriends } from "./circle-friends";
 import { publicAudience, sharing } from "./shared-visitors";
 import { writeVisitors } from "./familiar-faces";
@@ -143,7 +144,7 @@ export async function runCircle(task: PendingReaction, post: MomentPost) {
     const chars = loadCharacters(), actor = chars.find(c=>c.id===id);
     if (!actor || (parent && !user && (id!==post.authorId || parent.authorType!=="character"))) return;
     const original = parent?.replyToCommentId ? loadMomentComments(post.id).find(c=>c.id===parent.replyToCommentId) : null;
-    if (parent && user && (parent.authorType!=="user" || !original || original.authorType!=="npc" || original.authorName!==task.targetNpcName)) return;
+    if (parent && user && (parent.authorType!=="user" || !original || original.authorType!=="npc" || !original.authorName)) return;
     if (original?.face?.via && !sharing()) return;
     const other = chars.find(c=>c.id===(parent ? parent.authorId : post.authorId));
     if (!user && !other) return;
@@ -151,22 +152,25 @@ export async function runCircle(task: PendingReaction, post: MomentPost) {
     lock(true);
     try {
         if (user && readPaths().familiar) {
-            await familiarComments(post,parentId,task.targetNpcName);
+            await familiarComments(post,parentId,original?.authorName);
             return;
         } else if (user) {
             const names = new Set([...chars.map(c=>c.name), ...loadUserIdentities().map(i=>i.name), "我", "用户", "本人", "NPC"].map(norm));
             const existing = loadMomentComments(post.id).filter(c=>c.authorType==="npc");
-            const answer = await ask("", parent
+            const familiar = loadMomentPosts().filter(p=>p.authorType==="user" && p.userIdentityId===post.userIdentityId && !p.chatAccountId).slice(0,5).flatMap(p=>loadMomentComments(p.id).filter(c=>c.authorType==="npc" && !c.face?.via).map(c=>c.authorName)).slice(-5);
+            const answer = await ask("", spellingRule + (parent
                 ? '作为原评论的那位熟人，接着对方的话聊一句，允许沉默。返回 {"people":[{"name":"原昵称","text":"回复"}]}'
-                : '在这条动态下写一至两个有各自生活的普通熟人的短评。昵称自然，有时让老面孔回来，有时出现新人。只聊公开细节，不冒充主角，不杜撰共同经历，不制造剧情变故，允许无人回应。返回 {"people":[{"name":"昵称","text":"口语评论"}]}',
-                {...base, name:task.targetNpcName, previous:original?.content.slice(0,160), familiar:loadMomentPosts().filter(p=>p.authorType==="user" && p.userIdentityId===post.userIdentityId && !p.chatAccountId).slice(0,5).flatMap(p=>loadMomentComments(p.id).filter(c=>c.authorType==="npc" && !c.face?.via).map(c=>c.authorName)).slice(-5)});
-            if (!valid() || !Array.isArray(answer.people)) return;
+                : '在这条动态下写一至两个有各自生活的普通熟人的短评。昵称自然，有时让老面孔回来，有时出现新人。只聊公开细节，不冒充主角，不杜撰共同经历，不制造剧情变故，允许无人回应。返回 {"people":[{"name":"昵称","text":"口语评论"}]}'),
+                {...base, name:original?.authorName, previous:original?.content.slice(0,160), familiar});
+            if (!valid() || (original && !loadMomentComments(post.id).includes(original)) || !Array.isArray(answer.people)) return;
             if (!parent) existing.forEach(c=>names.add(norm(c.authorName || "")));
+            const registry = momentNames([...names],familiar.filter((s): s is string=>!!s));
             for (const item of answer.people.slice(0,parent?1:2)) {
-                const name = task.targetNpcName || clean(item?.name,18), content = clean(item?.text,160);
+                const name = original?.authorName || registry.guest(clean(item?.name,18)), content = clean(item?.text,160);
                 if (!norm(name) || names.has(norm(name)) || !content || existing.some(c=>c.content===content)) continue;
                 names.add(norm(name));
-                addMomentComment({postId:post.id,authorType:"npc",authorId:"neighbor_"+norm(name),authorName:name,content,
+                addMomentComment({postId:post.id,authorType:"npc",authorId:original?.authorId || "neighbor_"+norm(name),authorName:name,content,
+                    ...(original?.confirmedName && {confirmedName:true}),
                     ...(parent && {replyToCommentId:parent.id,replyToAuthorId:"user",replyToAuthorType:"user" as const})});
             }
         } else if (other) {
