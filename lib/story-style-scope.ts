@@ -5,6 +5,11 @@ import { loadChatScope } from "./chat-scope-storage";
 import type { StorySession } from "./story-storage";
 import { styleShelf } from "./story-style-shelf";
 
+import { shelf96 } from "./isline-shelf";
+import { createStyleSync } from "./story-style-sync";
+
+if(typeof window!=="undefined")styleShelf.connect(createStyleSync(shelf96()));
+
 export function proseScope(id: string, name: string, session?: StorySession | null) {
   const keyOf = () => {
     const s = loadChatScope();
