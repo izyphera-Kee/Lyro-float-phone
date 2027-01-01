@@ -53,6 +53,7 @@ import { generateEmbedding } from "./memory-embedding";
 import { loadMemoryConfig, loadMemoryEntriesByType, saveMemoryEntry } from "./memory-storage";
 import { formatCoreMemories, formatLongTermMemories } from "./memory-injector";
 import { retrieveCoreMemoriesForPrompt, retrieveMemoriesForPrompt } from "./memory-service";
+import { estimateTokens } from "./token-counter";
 import type { MemoryEntry } from "./memory-types";
 import { prepareShortTermContext } from "./short-term-assembler";
 import {
@@ -1613,6 +1614,7 @@ export async function runCustomAppAiChat(app: InstalledCustomApp, record: Record
   // 优先流式：长生成在 iOS Safari 上非流式约 60 秒无数据就会断开（见 simple-llm-stream.ts）
   const result = await withOptionalCustomAppTimeout(timeoutMs, "ai.chat", signal => (
     simpleLLMCallPreferStream(config, messages, {
+      label: `自定义模块·${app.name} (${app.id})`,
       temperature: typeof record.temperature === "number" ? record.temperature : undefined,
       max_tokens: typeof record.maxTokens === "number" ? record.maxTokens : typeof record.max_tokens === "number" ? record.max_tokens : undefined,
       signal,
@@ -2422,11 +2424,22 @@ export async function readCustomAppLongTermMemory(record: Record<string, unknown
   if (!characterId) throw new Error("memory.readLongTerm 缺少 characterId。");
   const query = cleanText(record.query ?? record.context, 2000);
   const limit = Math.max(1, Math.min(200, Number(record.limit ?? 50) || 50));
-  const entries = query
-    ? await retrieveMemoriesForPrompt(characterId, query, loadMemoryConfig())
+  const config = loadMemoryConfig();
+  const candidates = query
+    ? await retrieveMemoriesForPrompt(characterId, query, config)
     : (await loadMemoryEntriesByType(characterId, "long_term"))
-      .sort((a, b) => String(b.updatedAt ?? b.createdAt).localeCompare(String(a.updatedAt ?? a.createdAt)))
-      .slice(0, limit);
+      .sort((a, b) => String(b.updatedAt ?? b.createdAt).localeCompare(String(a.updatedAt ?? a.createdAt)));
+  // Apply the saved budget even when the caller has no search query.
+  const entries: typeof candidates = [];
+  let usedTokens = 0;
+  const budget = Math.max(0, Number(config.longTermTokenBudget) || 0);
+  for (const entry of candidates) {
+    if (entries.length >= limit) break;
+    const tokens = estimateTokens(entry.content) + 4;
+    if (usedTokens + tokens > budget) continue;
+    entries.push(entry);
+    usedTokens += tokens;
+  }
   return {
     text: formatLongTermMemories(entries),
     entries: entries.map(serializeMemoryEntry),
