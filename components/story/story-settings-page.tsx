@@ -44,6 +44,7 @@ type StorySettingsPageProps = {
   foldTags: string;
   contextExcludedTags: string;
   customCSS: string;
+  onOpenShelf?: () => void;
   onClose: () => void;
   onCharacterChange: (characterId: string) => void;
   onGroupSelect: (groupId: string) => void;
@@ -801,6 +802,7 @@ export function StorySettingsPage(props: StorySettingsPageProps) {
           <ToggleRow title="引导使用重点强调" detail="适量用 **重点内容** 加粗重要的情绪、动作或句子" checked={Boolean(normalized.emphasisGenerationEnabled)} onChange={(value) => patchSettings({ emphasisGenerationEnabled: value })} />
           <p className="story-settings-note">两个开关独立生效，关闭时沿用原预设。</p>
           <div className="story-auto-requirements-preview"><strong>每轮自动注入</strong><span>视角跟随单人或多人模式。你的台词、动作和感受留给你写。文风与字数每轮生效。</span></div>
+          {props.onOpenShelf && <button type="button" className="story-settings-primary" onClick={props.onOpenShelf}>文风库</button>}
           <ProseStyleEditor showSelector={false} schemes={repo.proseStyleSchemes} activeId={normalized.activeProseStyleSchemeId!} onChange={(proseStyleSchemes, activeProseStyleSchemeId) => { patchRepo({ proseStyleSchemes }); patchSettings({ activeProseStyleSchemeId }); }} />
         </SettingCard>
 

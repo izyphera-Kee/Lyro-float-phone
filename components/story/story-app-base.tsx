@@ -1,5 +1,7 @@
 "use client";
 
+import { styleShelf } from "@/lib/story-style-shelf";
+import { proseScope } from "@/lib/story-style-scope";
 import { ShownImage } from "@/components/ui/shown-image";
 import { storeShownImage, formatStoryImageInput } from "@/lib/shown-image";
 import { createStoryLiveText } from "@/lib/story-live-text";
@@ -885,6 +887,12 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
   );
   const independentFloatingShell = currentSession?.independentStory === true;
   const storyDisplayName = activeGroup?.name || currentCharacter?.name || "剧情";
+  useEffect(() => () => styleShelf.hide(), [activeCharacterId, activeSessionId]);
+  function openShelf(text = "") {
+    setActiveMessageId(null);
+    if (!currentSession || !currentCharacter) return;
+    void styleShelf.open(proseScope(activeCharacterId,storyDisplayName,currentSession),cleanStoryTextForExport(text));
+  }
   useMascotScene("story", currentSession ? `剧情 · ${storyDisplayName}` : "剧情", {
     sessionId: currentSession?.id || "",
     characterId: currentCharacter?.id || "",
@@ -2611,6 +2619,7 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
           foldTags={foldTagsDraft}
           contextExcludedTags={contextExcludedTagsDraft}
           customCSS={currentSession.customCSS || ""}
+          onOpenShelf={() => openShelf()}
           onClose={() => setSettingsOpen(false)}
           onUiPrefsChange={(next) => applySessionUpdates({ uiPrefs: next })}
           onSettingsChange={(next) => applySessionUpdates({ settings: next })}
@@ -2891,6 +2900,7 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
                               </div>
                               <div style={{ display: "flex" }}>
                                 <button onClick={() => { setActiveMessageId(null); void favoriteStoryMessages([message.id]); }} className="story-ctx-btn">收藏</button>
+                                {message.role === "assistant" && <button type="button" className="story-ctx-btn" onClick={() => openShelf(message.renderedContent || message.rawContent)}>文风库</button>}
                                 <button onClick={() => startStoryMultiSelect(message.id)} className="story-ctx-btn">多选</button>
                                 <button onClick={() => handleStoryDelete(message.id)} className="story-ctx-btn story-ctx-btn-danger">删除</button>
                                 <button onClick={() => handleStoryDeleteFrom(message.id)} className="story-ctx-btn story-ctx-btn-danger">删除以下</button>
