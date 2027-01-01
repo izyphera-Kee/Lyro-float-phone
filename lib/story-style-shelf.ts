@@ -1,3 +1,4 @@
+import type {createStyleSync,StyleCommand,StyleStatus} from "./story-style-sync";
 // One shelf per local identity, world and cast. Never put sample text into messages.
 export function createStyleShelf() {
   type Sample = { text: string; scene: string; craft: string; cue?: string; approved?: boolean };
@@ -153,6 +154,37 @@ export function createStyleShelf() {
       return scope.valid()?choose(shelf,model,previous,recent,turn):"";
     }catch{return ""}
   }
+  type Bridge=ReturnType<typeof createStyleSync>;
+  let bridge:Bridge|undefined;
+  let allowed=()=>true;
+  function connect(client:Bridge,ready=()=>true){bridge=client;allowed=ready}
+  async function store(scope:Scope,next:Shelf,prior?:string){
+    const raw=JSON.stringify(next),data=scope.pack?await scope.pack(raw):raw;
+    const rev=crypto.randomUUID();
+    await transaction(scope,{rev,data},prior);
+    return {shelf:next,rev};
+  }
+  async function exchange(scope:Scope,cmd:StyleCommand,input?:string,canApply=()=>true):Promise<StyleStatus>{
+    const valid=()=>scope.valid()&&allowed();
+    const guarded={...scope,valid};
+    if(!bridge||!valid())return {linked:false,message:""};
+    return bridge.run(guarded,{
+      norm,parse,
+      read:async()=>{const {shelf,rev}=await read(guarded);return {rows:shelf.rows,rev}},
+      write:async(rows,rev)=>{
+        const current=await read(guarded);
+        if(current.rev!==rev||!canApply())throw Error("stale");
+        await store({...guarded,valid:()=>valid()&&canApply()},{...current.shelf,rows},rev);
+      }
+    },cmd,input);
+  }
+  let lastWake="",lastTime=0;
+  function wake(scope:Scope,force=false){
+    if(!bridge||!allowed()||dismiss||typeof indexedDB==="undefined")return;
+    if(!force&&scope.key===lastWake&&Date.now()-lastTime<20000)return;
+    lastWake=scope.key;lastTime=Date.now();
+    void exchange(scope,"auto",undefined,()=>!dismiss).catch(()=>{});
+  }
   let dismiss: (()=>void)|undefined;
   function hide(){dismiss?.()}
   async function open(scope:Scope,excerpt=""){
@@ -171,17 +203,30 @@ export function createStyleShelf() {
     button,select,textarea{appearance:auto;font:inherit;color:inherit;cursor:pointer;padding:9px 12px;border:1px solid #c8d1c5;background:#fffef8;border-radius:10px;min-height:44px;max-width:100%}
     button:active{transform:scale(.98)}button:disabled{opacity:.5}button.main{background:#245647;color:white;border-color:#245647}
     .line{margin:12px 0} label{display:block;flex:1 1 124px;font-size:14px} select{display:block;width:100%;margin-top:4px}
+    details input{display:block;width:100%;border:1px solid #c8d1c5;background:#fffef8;color:inherit;padding:10px;font:16px system-ui;border-radius:10px;margin:8px 0}
+    details small{display:block;margin:6px 0}details footer{margin:8px 0}details{margin:6px 0}
     textarea{width:100%;cursor:text;resize:vertical;line-height:1.7;font-size:16px;padding:12px;margin:12px 0 0;min-height:110px;max-height:34dvh}
     article{border-left:2px solid #b47753;padding:1px 0 1px 12px;margin:17px 0}article div{white-space:pre-wrap;margin:6px 0;user-select:text}
     summary{cursor:pointer;padding:10px 0}output{display:block;color:#994b29}footer button{flex:1 1 110px}p{margin:8px 0}input{max-width:100%;accent-color:#245647}
     @media(prefers-reduced-motion:no-preference){section{animation:appear .21s ease-out}@keyframes appear{from{opacity:0;transform:translateY(9px)}}}
     </style><section><header><h2>文风库</h2><button type="button">关闭</button></header>
     <p></p><output role="status"></output><main></main>
-    <details><summary>怎么参考 · 本机保存</summary>只给当前身份和角色的 Hydrogen 剧情附加至多一条英文写法提示。按近况匹配场景和写法，没匹配就跳过。普通收藏只存本机。手动提炼时，选段会发送到确认的剧情线路，可能计费。专属提示核对后才生效，之后只随匹配的剧情发送。收藏独立于原消息，删除原消息后要在这里另删。清除网站数据会丢失收藏。旧版世界书请在绑定页单独停用。</details></section>`;
+    <details><summary>怎么参考 · 本机保存</summary>只给当前身份和角色的 Hydrogen 剧情附加至多一条英文写法提示。按近况匹配场景和写法，没匹配就跳过。普通收藏默认只存本机，开启同步后会加密上传。手动提炼时，选段会发送到确认的剧情线路，可能计费。专属提示核对后才生效，之后只随匹配的剧情发送。收藏独立于原消息，删除原消息后要在这里另删。清除网站数据会丢失收藏。旧版世界书请在绑定页单独停用。</details></section>`;
     const main=root.querySelector("main")!,notice=root.querySelector("output")!;
     root.querySelector("p")!.textContent=scope.name;
     let pending:AbortController|undefined;
-    const end=()=>{pending?.abort();clearInterval(watch);if(dismiss===end)dismiss=undefined;dialog.remove()};
+    let savedHere=false,refreshList:(()=>void)|undefined;
+    const refreshVisible=()=>{if(!document.hidden)refreshList?.()};
+    document.addEventListener("visibilitychange",refreshVisible);
+    window.addEventListener("online",refreshVisible);
+    const end=()=>{
+      document.removeEventListener("visibilitychange",refreshVisible);
+      window.removeEventListener("online",refreshVisible);
+      pending?.abort();clearInterval(watch);
+      if(dismiss===end)dismiss=undefined;
+      dialog.remove();
+      if(savedHere&&scope.valid()){savedHere=false;wake(scope,true)}
+    };
     const watch=setInterval(()=>{if(!scope.valid()||!dialog.isConnected)end()},500);
     dismiss=end;
     root.querySelector("button")!.onclick=end;dialog.onclose=end;
@@ -210,10 +255,10 @@ export function createStyleShelf() {
       if(!live()||busy)return;
       busy=true;main.inert=true;
       try{
-        const raw=JSON.stringify(next),data=scope.pack?await scope.pack(raw):raw;
-        const rev=crypto.randomUUID();
-        await transaction(scope,{rev,data},state.rev);
-        if(live()){state={shelf:next,rev};if(!stay)list(msg);return true}
+        state=await store(scope,next,state.rev);
+        savedHere=true;
+        if(live()){if(!stay)list(msg);return true}
+        else if(scope.valid())wake(scope,true);
       }catch{say("保存失败。请检查空间或重新打开，原收藏仍保留。")}
       finally{busy=false;main.inert=false}
     }
@@ -229,7 +274,7 @@ export function createStyleShelf() {
       const scene=select(fields,"场景",scenes,auto.scene),craft=select(fields,"喜欢的写法",techniques,auto.craft);
       let manual=!!item;
       scene.onchange=craft.onchange=()=>{manual=true};
-      const info=el(main,"small","选段留在本机。可改写、删减，或选中一段后点「只留选中文字」。");
+      const info=el(main,"small","选段可改写、删减，或选中一段后点「只留选中文字」。");
       const actions=el(main,"footer");actions.style.marginTop="12px";
       button(actions,"看收藏",()=>list());
       const note=el(main,"p");
@@ -294,12 +339,81 @@ export function createStyleShelf() {
       button(bar,"先存着",()=>list("提示已保存，暂用通用写法。"));
       button(bar,"确认启用",()=>void save({...state.shelf,rows:state.shelf.rows.map(r=>rows.includes(r)?{...r,approved:true}:r)},"已启用 "+rows.length+" 条专属提示"),"main");
     }
-    function list(msg=""){
+    function syncPanel(refresh:boolean){
+      if(!bridge||!allowed())return;
+      const host=bridge.host;
+      const box=el(main,"details"),title=el(box,"summary","双向同步 · 关");
+      const panel=el(box,"div");
+      let linked=false;
+      const present=()=>live()&&panel.isConnected;
+      const run=async(cmd:StyleCommand,input?:string)=>{
+        if(!present()||busy&&cmd!=="status")return;
+        panel.inert=true;
+        if(cmd!=="status"){
+          title.textContent="双向同步 · 正在同步…";
+          panel.replaceChildren();
+        }
+        try{
+          const info=await exchange(scope,cmd,input,()=>!live()||present()&&!busy);
+          if(!present())return;
+          const latest=await read(scope);
+          if(!present())return;
+          if(latest.rev!==state.rev){
+            state=latest;list(info.message,false);return;
+          }
+          if(cmd!=="status"&&info.message.startsWith("上次同步"))savedHere=false;
+          draw(info);
+          if(cmd!=="status"&&info.linked&&info.message&&!info.message.startsWith("上次同步")&&!info.invite&&!info.paused)box.open=true;
+          if(cmd==="status"&&refresh&&info.linked&&!info.paused&&!info.expired)void run("auto");
+        }catch{title.textContent="同步未完成 · 重新打开后再试"}
+        finally{if(present()&&cmd!=="status")panel.inert=false}
+      };
+      const draw=(info:StyleStatus)=>{
+        linked=info.linked;
+        panel.replaceChildren();panel.inert=false;
+        title.textContent="双向同步 · "+(!info.linked?"关":info.paused?"已暂停":info.expired?"已失效":info.invite?"待配对":"开");
+        if(info.linked&&!info.paused&&!info.expired&&info.message.startsWith("上次同步"))title.textContent="双向同步 · 已同步 "+info.message.slice(5);
+        if(info.message){el(panel,"small",info.message);if(!info.linked||info.expired)box.open=true}
+        if(!info.linked){
+          el(panel,"p",host?"先在这里生成配对码，再到 Float 对应角色的文风库粘贴一次。":"在 isline 对应角色的文风库打开双向同步，复制配对码。");
+          el(panel,"small","仅同步当前库的选段、分类和提示（含启用状态）。原文一起加密上传，移除也会同步。自动参考开关各自保留。");
+          if(host)button(panel,"开启并生成配对码",()=>{
+            if(window.confirm("开启「"+scope.name+"」的双向同步？当前库将加密上传。配对码只交给自己的 Float。"))void run("create");
+          },"main");
+          else{
+            const field=el(panel,"input");field.placeholder="粘贴文风库配对码";field.autocomplete="off";
+            field.setAttribute("aria-label","文风库配对码");field.type="password";
+            button(panel,"核对并开启",()=>void run("join",field.value),"main");
+          }
+          return;
+        }
+        if(info.invite&&!info.paused){
+          const code=el(panel,"input");code.readOnly=true;code.value=info.invite;code.setAttribute("aria-label","配对码");
+          button(panel,"复制配对码",async()=>{
+            try{await navigator.clipboard.writeText(code.value);say("已复制，去 Float 对应角色的文风库粘贴。")}
+            catch{code.focus();code.select();say("请长按复制配对码。")}
+          },"main");
+        }
+        const bar=el(panel,"footer");
+        if(!info.expired){
+          button(bar,info.paused?"恢复同步":"暂停同步",()=>void run(info.paused?"resume":"pause"));
+          if(!info.paused||info.message.includes("联网"))button(bar,"立即同步",()=>void run("sync"));
+        }
+        button(bar,"解除配对",()=>{
+          if(window.confirm("解除配对并清除云端副本？两边的本机收藏都会保留。"))void run("end");
+        });
+        el(panel,"small","保存、进入剧情或回到前台时同步。暂停会保留云端副本，两边恢复后继续合并。");
+      };
+      refreshList=()=>{if(linked&&present()&&!busy&&!panel.inert)void run("auto")};
+      void run("status");
+    }
+    function list(msg="",refresh=true){
       main.replaceChildren();say(msg);
       const {enabled,rows}=state.shelf;
       const bar=el(main,"div","","line");el(bar,"strong","收藏 "+rows.length+" 段");
       const toggle=button(bar,enabled?"自动参考 · 开":"自动参考 · 关",()=>void save({enabled:!enabled,rows},enabled?"已停用自动参考":"已开启，仅 Hydrogen 剧情生效"),enabled?"main":"");
       toggle.setAttribute("aria-pressed",String(enabled));
+      syncPanel(refresh);
       const ops=el(main,"footer");
       button(ops,"粘贴新片段",()=>edit(""));
       const drafts=rows.filter(r=>r.cue&&!r.approved);
@@ -331,7 +445,7 @@ export function createStyleShelf() {
           el(card,"div",row.text.length>85?row.text.slice(0,85)+"…":row.text);
           const ops=el(card,"footer");
           button(ops,"查看与编辑",()=>edit(row.text,row));
-          button(ops,"移除",()=>{if(window.confirm("从文风库移除这段？原剧情会保留。"))void save({enabled,rows:rows.filter(x=>x!==row)},"已移除")});
+          button(ops,"移除",()=>{if(window.confirm("从文风库移除这段？已配对的另一端同步时也会移除。原剧情会保留。"))void save({enabled,rows:rows.filter(x=>x!==row)},"已移除")});
         }
         if(!body.childElementCount)el(body,"p","这个场景还没有收藏。");
       };
@@ -339,6 +453,6 @@ export function createStyleShelf() {
     }
     if(excerpt)edit(excerpt);else list();
   }
-  return {open,hide,hint,choose,detect,readFile,merge,hydrogen,analyze,cleanCue};
+  return {open,hide,hint,wake,connect,exchange,choose,detect,readFile,merge,hydrogen,analyze,cleanCue};
 }
 export const styleShelf=createStyleShelf();

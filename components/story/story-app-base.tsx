@@ -888,6 +888,18 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
   const independentFloatingShell = currentSession?.independentStory === true;
   const storyDisplayName = activeGroup?.name || currentCharacter?.name || "剧情";
   useEffect(() => () => styleShelf.hide(), [activeCharacterId, activeSessionId]);
+  useEffect(() => {
+    if (!currentSession || !currentCharacter) return;
+    const scope = proseScope(activeCharacterId, storyDisplayName, currentSession);
+    const refresh = () => { if (document.visibilityState !== "hidden") styleShelf.wake(scope,true); };
+    styleShelf.wake(scope);
+    window.addEventListener("online",refresh);
+    document.addEventListener("visibilitychange",refresh);
+    return () => {
+      window.removeEventListener("online",refresh);
+      document.removeEventListener("visibilitychange",refresh);
+    };
+  }, [activeCharacterId, activeSessionId, currentSession, currentCharacter, storyDisplayName]);
   function openShelf(text = "") {
     setActiveMessageId(null);
     if (!currentSession || !currentCharacter) return;
