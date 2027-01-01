@@ -15,7 +15,7 @@ const mocks = {
 function load(id) {
   if (mocks[id]) return mocks[id];
   if (cache.has(id)) return cache.get(id);
-  if (!/^\.\/(chat-engine|api-helpers|generation-parameters|story-transport|sse-json|llm-provider-adapter)$/.test(id)) return {};
+  if (!/^\.\/(chat-engine|api-helpers|generation-parameters|story-transport|story-fragment|sse-json|llm-provider-adapter)$/.test(id)) return {};
   const fileName = path.resolve(__dirname, "../lib", id + ".ts");
   const module = {exports:{}};
   cache.set(id, module.exports);
@@ -61,6 +61,36 @@ async function check() {
   assert.equal((await run("Google")).content,"早。");
   reply=sse([record("你好。"),"[DONE]"]);
   assert.equal((await run()).content,"你好。");
+  // Same HTTP connection, premature per-segment finish, then the gateway resumes.
+  const delayed = (a,b) => () => new Response(new ReadableStream({
+    start(c) {
+      const send = x=>c.enqueue(new TextEncoder().encode("data: "+JSON.stringify(x)+"\n\n"));
+      send(a);
+      setTimeout(()=>{ if(c.desiredSize!==null && c.desiredSize>0){send(b);c.close()} },45);
+    }
+  }));
+  const lead="我把书递给你。\n「**看看这", tail="一页。**」";
+  reply=delayed(record(lead,"stop"),record(tail,"stop"));
+  assert.equal((await run()).content,lead+tail);
+  const gem=text=>({candidates:[{content:{parts:[{text}]},finishReason:"STOP"}]});
+  reply=delayed(gem(lead),gem(lead+tail));
+  assert.equal((await run("Google")).content,lead+tail);
+  reply=sse([record(lead),{choices:[{message:{content:lead+tail},finish_reason:"stop"}]},"[DONE]"]);
+  assert.equal((await run()).content,lead+tail);
+  reply=sse([record("前一句。","stop"),record("后一句。","stop"),"[DONE]"]);
+  assert.equal((await run()).content,"前一句。后一句。");
+  cfg.defaultModel="gemini-neon";
+  reply=sse([record(lead,"length"),"[DONE]",record(tail,"stop"),"[DONE]"]);
+  assert.equal((await run()).content,lead+tail);
+  reply=sse([record(lead,"stop"),"[DONE]",record(tail,"stop"),"[DONE]"]);
+  assert.equal((await run()).content,lead+tail);
+  reply=sse([record(lead,"length"),{usage:{completion_tokens:12}},"[DONE]"],true);
+  await assert.rejects(run(),e=>e.fragment===lead && /上限/.test(e.message));
+  cfg.defaultModel="test";
+  reply=sse([record("前文。"),'{"choices":[{"delta":{"content":"incomplete',"[DONE]"]);
+  await assert.rejects(run(),e=>e.fragment==="前文。");
+  reply=sse([record("第一段"),{choices:[{delta:{content:[{type:"text",text:"第二段。"}]},finish_reason:"stop"}]},"[DONE]"]);
+  assert.equal((await run()).content,"第一段第二段。");
   const before=logs;
   for (const [event,provider] of [
     [record("半段","length"),"Custom"],

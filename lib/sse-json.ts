@@ -14,7 +14,7 @@ export type SseJsonParser = {
     flush: () => unknown[];
 };
 
-export function createSseJsonParser(): SseJsonParser {
+export function createSseJsonParser(onDiscard?: (record: string) => void): SseJsonParser {
     let carry = "";
 
     const tryParse = (text: string): { ok: true; value: unknown } | { ok: false } => {
@@ -27,7 +27,10 @@ export function createSseJsonParser(): SseJsonParser {
 
     const consumeRecord = (record: string, out: unknown[]): void => {
         if (!record || record === "[DONE]") {
-            if (record === "[DONE]") carry = "";
+            if (record === "[DONE]" && carry) {
+                onDiscard?.(carry);
+                carry = "";
+            }
             return;
         }
         if (carry) {
@@ -39,12 +42,16 @@ export function createSseJsonParser(): SseJsonParser {
             }
             const alone = tryParse(record);
             if (alone.ok) {
+                onDiscard?.(carry);
                 // 新片段自身完整：旧暂存是拼不回去的垃圾，丢弃止损
                 carry = "";
                 out.push(alone.value);
                 return;
             }
-            carry = carry.length + record.length > MAX_CARRY_CHARS ? "" : carry + record;
+            if (carry.length + record.length > MAX_CARRY_CHARS) {
+                onDiscard?.(carry);
+                carry = "";
+            } else carry += record;
             return;
         }
         const alone = tryParse(record);
@@ -52,7 +59,8 @@ export function createSseJsonParser(): SseJsonParser {
             out.push(alone.value);
             return;
         }
-        carry = record.length > MAX_CARRY_CHARS ? "" : record;
+        if (record.length > MAX_CARRY_CHARS) onDiscard?.(record);
+        else carry = record;
     };
 
     return {
@@ -78,6 +86,7 @@ export function createSseJsonParser(): SseJsonParser {
         flush(): unknown[] {
             if (!carry) return [];
             const last = tryParse(carry);
+            if (!last.ok) onDiscard?.(carry);
             carry = "";
             return last.ok ? [last.value] : [];
         },

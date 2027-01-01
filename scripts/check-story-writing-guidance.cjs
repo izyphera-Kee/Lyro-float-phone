@@ -34,6 +34,7 @@ async function main() {
     "./character-storage": { loadCharacters: () => characters },
     "./settings-storage": { loadBindingConfig: () => ({ characterBindings: [] }), resolveBinding: () => ({ apiConfigId: "api" }),
       loadApiConfigs: () => [{ id: "api", defaultModel: "test", enableImageRecognition:imageRecognition }], loadPresets: () => [], loadRegexes: () => [], loadWorldBooks: () => [], resolveUserIdentity: () => ({ name: "简初" }) },
+    "./story-fragment": load("lib/story-fragment.ts", {}),
     "./story-transport": load("lib/story-transport.ts", {}),
     "./story-storage": {loadStoryGlobalSettings:()=>({}),loadStorySessions:()=>[], resolveActiveStorySchemes: () => ({}) },
     "./memory-storage": { loadMemoryConfig: () => ({}) },

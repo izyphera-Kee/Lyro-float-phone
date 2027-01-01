@@ -1,5 +1,6 @@
 "use client";
 
+import { storyProse, storyCutOff } from "@/lib/story-fragment";
 import { styleShelf } from "@/lib/story-style-shelf";
 import { proseScope } from "@/lib/story-style-scope";
 import { ShownImage } from "@/components/ui/shown-image";
@@ -150,6 +151,28 @@ type StoryAppProps = {
   phoneModules: PhoneModule[];
   onClose: () => void;
 };
+
+type StoryRepair = {
+  fragment: string;
+  anchor?: StoryMessage;
+  opening?: StoryMessage;
+  scope: string;
+};
+type StoryNotice = Pick<StoryTurnError, "message" | "fragment"> & { repair?: StoryRepair };
+
+function repairScope() {
+  const {chatAccountId,worldId,userIdentityId} = loadChatScope();
+  return JSON.stringify([chatAccountId,worldId,userIdentityId]);
+}
+
+function canRepair(sessionId: string, repair: StoryRepair) {
+  const last = loadStoryMessages(sessionId).at(-1);
+  const anchor = repair.anchor;
+  return repair.scope === repairScope() && loadStorySessions().some(item=>item.id===sessionId)
+    && (!anchor || anchor.sessionId === sessionId)
+    && last?.id === anchor?.id && last?.activeReplyVersionId === anchor?.activeReplyVersionId
+    && last?.rawContent === anchor?.rawContent;
+}
 
 type StoryGenerationRun = {
   runId: string;
@@ -1002,8 +1025,15 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
   );
 
   // Session-local only. Never persist API notices as world events or dialogue.
-  const [issues, setIssues] = useState<Record<string, StoryTurnError>>({});
+  const [issues, setIssues] = useState<Record<string, StoryNotice>>({});
   const issue = issues[activeSessionId];
+  const reportIssue = useCallback((sessionId: string, error: StoryTurnError, scope: string,
+      anchor?: StoryMessage, opening?: StoryMessage) => {
+    const repair = {fragment:error.fragment, scope, anchor, opening};
+    const notice: StoryNotice = {message:error.message, fragment:error.fragment,
+      repair: error.canFinish && canRepair(sessionId,repair) ? repair : undefined};
+    setIssues(prev => ({ ...prev, [sessionId]: notice }));
+  }, []);
   const dismissIssue = useCallback((id: string) => {
     setIssues(prev => {
       if (!prev[id]) return prev;
@@ -1013,8 +1043,8 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
     });
   }, []);
   const [progressBySession, setProgressBySession] = useState<Record<string, string>>({});
-  const markGenerating = useCallback((sessionId: string, on: boolean) => {
-    if (on) dismissIssue(sessionId);
+  const markGenerating = useCallback((sessionId: string, on: boolean, keepIssue = false) => {
+    if (on && !keepIssue) dismissIssue(sessionId);
     setProgressBySession(prev => {
       const next = { ...prev };
       if (on) next[sessionId] = "准备剧情资料";
@@ -1898,11 +1928,14 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
     const generationRunId = generationRun.runId;
     const isCurrentGeneration = () => mountedRef.current && isStoryGenerationRunActive(sessionId, generationRunId);
 
+    const scope = repairScope();
+    let anchor: StoryMessage | undefined;
     try {
       const imageRef = photo ? await storeShownImage(photo) : undefined;
       if (!isCurrentGeneration()) return;
       const content = imageRef ? formatStoryImageInput(userText) : userText;
       const userMessage = pushStoryMessage({ sessionId, role: "user", rawContent: content, renderedContent: content, imageRef });
+      anchor = userMessage;
       if (activeSessionIdRef.current === sessionId) setMessages(prev => [...prev, userMessage]);
       setStorageVersion(value => value + 1);
       await waitForStoryGenerationPaint();
@@ -1968,7 +2001,7 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
     } catch (error) {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
       if (error instanceof StoryTurnError) {
-        setIssues(prev => ({ ...prev, [sessionId]: error }));
+        reportIssue(sessionId,error,scope,anchor);
         return;
       }
       const errText = error instanceof Error ? error.message : "剧情生成失败，请稍后再试。";
@@ -2001,6 +2034,7 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
 
     const sessionId = session.id;
     const characterId = activeCharacterId;
+    const scope = repairScope();
     const virtualMessage: StoryMessage = {
       id: `story_auto_${Date.now()}`,
       sessionId,
@@ -2063,7 +2097,7 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
     }).catch((error) => {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
       if (error instanceof StoryTurnError) {
-        setIssues(prev => ({ ...prev, [sessionId]: error }));
+        reportIssue(sessionId,error,scope,undefined,virtualMessage);
         return;
       }
       const text = error instanceof Error ? error.message : "剧情自动开场失败，请点击续写重试。";
@@ -2464,32 +2498,37 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
     else { fallbackCopy(); }
     setActiveMessageId(null);
   }
-  async function handleStoryRetry(msgId: string, retryInstruction?: string) {
+  async function handleStoryRetry(msgId: string, retryInstruction?: string, repair?: StoryRepair) {
     if (!activeSessionId || isGenerating || activeStoryGenerationRuns.has(activeSessionId)) return;
-    const msgIndex = messages.findIndex(m => m.id === msgId);
-    if (msgIndex === -1) return;
-    const retryMessage = messages[msgIndex];
-    if (retryMessage.role !== "assistant" && retryMessage.role !== "user") return;
     const sessionId = activeSessionId;
     const characterId = activeCharacterId;
-    const contextMessages = retryMessage.role === "user"
-      ? messages.slice(0, msgIndex + 1)
-      : messages.slice(0, msgIndex);
-    const firstDiscardedMessage = messages[contextMessages.length];
-    setMessages(contextMessages);
+    const scope = repairScope();
+    if (repair && (msgId !== (repair.anchor?.id ?? "") || !canRepair(sessionId,repair))) {
+      setIssues(prev=>({...prev,[sessionId]:{message:"剧情或身份已切换，已取消补全。",fragment:repair.fragment}}));
+      return;
+    }
+    const rows = loadStoryMessages(sessionId);
+    const msgIndex = rows.findIndex(m => m.id === msgId);
+    const retryMessage = rows[msgIndex];
+    if (!repair?.opening && retryMessage?.role !== "assistant" && retryMessage?.role !== "user") return;
+    const contextMessages = repair?.opening ? [repair.opening]
+      : rows.slice(0, msgIndex + (retryMessage.role === "user" ? 1 : 0));
+    const firstDiscardedMessage = rows[contextMessages.length];
+    if (!repair) setMessages(contextMessages);
     setActiveMessageId(null);
     setStorageVersion(v => v + 1);
     // 重试会截掉一条长消息，内容变矮时浏览器把滚动位置钳回新底部，
     // 看起来像"页面跳到上面"；这里主动贴底，让视线落在生成指示器上
     autoBottomLockRef.current = true;
     requestAnimationFrame(() => scrollStoryToBottom());
-    markGenerating(sessionId, true);
+    markGenerating(sessionId, true, Boolean(repair));
     const generationRun = createStoryGenerationRun(sessionId);
     const generationRunId = generationRun.runId;
     const isCurrentGeneration = () => mountedRef.current && isStoryGenerationRunActive(sessionId, generationRunId);
     try {
       await waitForStoryGenerationPaint();
       if (!isCurrentGeneration()) return;
+      if (repair && !canRepair(sessionId,repair)) throw new StoryTurnError("剧情已改变，已取消补全。");
       const result = await generateStoryCompletion(characterId, contextMessages, {
         sessionId,
         sessionFoldTags: currentSession?.foldTags,
@@ -2507,14 +2546,17 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
           openingRecentMemory: currentSession?.openingRecentMemory,
         },
         retryInstruction,
+        finishFragment: repair?.fragment,
         onProgress: status => {
           if (isCurrentGeneration()) setProgressBySession(prev => ({ ...prev, [sessionId]: status }));
         },
         onDiscardDraft: () => { if (isCurrentGeneration()) clearStoryStream(sessionId); },
-        onDelta: storyGlobalSettings.streamingEnabled ? (delta) => { if (isCurrentGeneration()) appendStoryStreamDelta(sessionId, delta); } : undefined,
+        onDelta: !repair && storyGlobalSettings.streamingEnabled ? (delta) => { if (isCurrentGeneration()) appendStoryStreamDelta(sessionId, delta); } : undefined,
         signal: generationRun.controller.signal,
       });
       if (!isCurrentGeneration()) return;
+      if (repair && !canRepair(sessionId, repair)) throw new StoryTurnError("剧情已改变，补全结果未写入。");
+      if (repair) dismissIssue(sessionId);
       const content = {
         rawContent: result.rawText, renderedContent: result.renderedText,
         storySummary: result.storySummary, memoryChatAccountId: result.memoryChatAccountId, regexSignature: result.regexSignature, parserVersion: result.parserVersion, illustration: result.illustration,
@@ -2531,8 +2573,14 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
       if (assistantMessage) storyIllustrations.schedule(assistantMessage, storyGlobalSettings.illustration?.extraPrompt, result.apiId, boundPreset?.story_summary_tag);
     } catch (error) {
       if (!isCurrentGeneration() || isAbortLikeError(error)) return;
+      if (repair) {
+        const message = error instanceof StoryTurnError ? error.message : "补全失败，原片段已保留。";
+        setIssues(prev=>({...prev,[sessionId]:{message,fragment:repair.fragment,
+          repair:canRepair(sessionId,repair) ? repair : undefined}}));
+        return;
+      }
       if (error instanceof StoryTurnError) {
-        setIssues(prev => ({ ...prev, [sessionId]: error }));
+        reportIssue(sessionId,error,scope,firstDiscardedMessage || retryMessage);
         return;
       }
       const errText = error instanceof Error ? error.message : "重试失败，请稍后再试。";
@@ -2787,6 +2835,10 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
                   const illustrationPending = message.role === "assistant" && storyIllustrations.pending(message);
                   const showIllustration = message.role === "assistant" && Boolean(illustrationPending || message.illustration);
                   const versions = message.replyVersions ?? [];
+                  const lastProse = !storyMultiSelect && !isGenerating && !issue?.repair && message.role === "assistant"
+                    && message.id === messages.at(-1)?.id
+                    && (message.memoryChatAccountId === undefined || message.memoryChatAccountId === (loadChatScope().chatAccountId ?? null))
+                    ? storyProse(message.rawContent,boundPreset?.story_summary_tag) : "";
                   const versionIndex = versions.findIndex(version => version.id === message.activeReplyVersionId);
                   const showVersion = (index: number) => {
                     if (versions[index] && selectStoryReplyVersion(message.id, versions[index].id)) setMessages(loadStoryMessages(message.sessionId));
@@ -2884,6 +2936,12 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
                               summaryTag={boundPreset?.story_summary_tag}
                               serifIframeFallback
                             />
+                            {storyCutOff(lastProse) && <div className="story-finish-fragment" onPointerDown={event => event.stopPropagation()}>
+                              <span>这版好像没写完，补全会调用当前线路</span>
+                              <button type="button" onClick={() => void handleStoryRetry(message.id, undefined, {
+                                fragment:lastProse, anchor:message, scope:repairScope(),
+                              })}>补全本条 · 保留原版</button>
+                            </div>}
                             {!storyMultiSelect && versions.length > 1 && <div className="story-reply-versions" role="group" aria-label="剧情回复版本"
                               onPointerDown={event => event.stopPropagation()}>
                               <button type="button" aria-label="上一版回复" disabled={isGenerating || versionIndex <= 0} onClick={() => showVersion(versionIndex - 1)}>‹</button>
@@ -2932,6 +2990,10 @@ export function StoryApp({ onClose, phoneModules }: StoryAppProps) {
               <div key={activeSessionId} role="status" style={{ margin: "12px 16px", fontSize: "0.88em", lineHeight: 1.65, overflowWrap: "anywhere" }}>
                 {issue.message}
                 <button type="button" onClick={() => dismissIssue(activeSessionId)} style={{ marginLeft: 12, textDecoration: "underline" }}>收起</button>
+                {issue.repair && <div className="story-finish-fragment">
+                  <span>接着断点生成，按当前线路计费</span>
+                  <button type="button" onClick={() => void handleStoryRetry(issue.repair?.anchor?.id || "", undefined, issue.repair)}>补全本条</button>
+                </div>}
                 {issue.fragment && (
                   <details>
                     <summary>查看临时片段 · 下次生成前可复制</summary>

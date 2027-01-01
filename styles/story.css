@@ -1934,3 +1934,14 @@
     padding-bottom: max(24px, env(safe-area-inset-bottom, 0px));
   }
 }
+
+.story-finish-fragment {
+    display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center;
+    justify-content: space-between; margin-top: 10px; font-size: .84em;
+    line-height: 1.5; text-indent: 0; letter-spacing: normal;
+}
+.story-finish-fragment span { opacity: .78; }
+.story-finish-fragment button {
+    padding: 5px 12px; min-height: 38px; border: 1px solid currentColor;
+    border-radius: 20px; background: transparent; color: inherit; font: inherit;
+}

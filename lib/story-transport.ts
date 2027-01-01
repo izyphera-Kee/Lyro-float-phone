@@ -1,4 +1,5 @@
 // Only interactive story turns opt in. Never infer a refusal from dialogue.
+import { storyCutOff, storyProse, storySuffix } from "./story-fragment";
 import { extractFinishReason, isTruncationFinishReason } from "./api-helpers";
 
 export class StoryTransportError extends Error {
@@ -8,6 +9,10 @@ export class StoryTransportError extends Error {
 type Reply = {
     choices?: Array<{ delta?: { refusal?: string }; message?: { refusal?: string } }>;
     delta?: { stop_reason?: string };
+    finishReason?: string;
+    status?: string;
+    response?: { status?: string; incomplete_details?: { reason?: string } };
+    incomplete_details?: { reason?: string };
     promptFeedback?: { blockReason?: string };
     type?: string;
     error?: { code?: string; type?: string };
@@ -16,7 +21,7 @@ type Reply = {
 function marker(data: unknown) {
     const row = (data ?? {}) as Reply;
     const choice = row.choices?.[0];
-    const reason = String(extractFinishReason(row as Record<string, unknown>) || row.delta?.stop_reason || "").toLowerCase();
+    const reason = String(extractFinishReason(row as Record<string, unknown>) || row.delta?.stop_reason || row.finishReason || "").trim().toLowerCase();
     const code = String(row.error?.code || row.error?.type || "").toLowerCase();
     if (choice?.delta?.refusal || choice?.message?.refusal || row.type === "response.refusal.delta" ||
         (row.promptFeedback?.blockReason && row.promptFeedback.blockReason !== "BLOCK_REASON_UNSPECIFIED") ||
@@ -26,6 +31,11 @@ function marker(data: unknown) {
             Boolean(choice?.delta?.refusal || choice?.message?.refusal || row.type === "response.refusal.delta" ||
                 /^(refusal|content_filter|safety)$/.test(reason));
         throw new StoryTransportError("接口明确拒绝或拦截了本轮。", "", modelRefusal);
+    }
+    if (row.type === "response.incomplete" || row.status === "incomplete" || row.response?.status === "incomplete") {
+        const why = row.incomplete_details?.reason ?? row.response?.incomplete_details?.reason;
+        if (why === "content_filter") throw new StoryTransportError("接口明确拦截了本轮。");
+        return isTruncationFinishReason(why) ? "limit" : "other";
     }
     if (isTruncationFinishReason(reason) || reason === "model_context_window_exceeded") return "limit";
     if (reason && reason !== "finish_reason_unspecified" && reason !== "null") {
@@ -41,7 +51,10 @@ export class StoryTransport {
     private phase = "";
     private text = "";
     private lastActivity = 0;
-    constructor(private controller: AbortController, private progress: (s: string) => void) {
+    private pendingLimit = false;
+    private readonly relay: boolean;
+    constructor(private controller: AbortController, private progress: (s: string) => void, model = "") {
+        this.relay = /neon|防截断/i.test(model);
         this.arm(120, "接口 120 秒未响应");
     }
     dispose() { clearTimeout(this.timer); }
@@ -56,10 +69,45 @@ export class StoryTransport {
         this.progress(stream ? "已连接，等待首段" : "已连接，等待完整回复");
         this.arm(stream ? 120 : 180, stream ? "已连接，120 秒未收到有效内容" : "180 秒未收到完整回复");
     }
+    // A gateway can end one generation segment while its HTTP stream still
+    // carries the continuation. Give an open dialogue longer than normal prose.
+    private needsMore() {
+        return this.pendingLimit || storyCutOff(storyProse(this.text));
+    }
+    tailGrace() {
+        return this.needsMore() ? 8000 : 180;
+    }
+    // Some segmented relays forward the model's intermediate token limit.
+    // Require new prose before clearing it. A keepalive cannot turn a length
+    // error into a success. Plain JSON replies always use observe directly.
+    observeStream(data: unknown, text: string, reasoning: string) {
+        if (text.trim()) this.pendingLimit = false;
+        return this.observe(data,text,reasoning,this.relay);
+    }
+    waitAfterDone() {
+        return this.relay && this.needsMore();
+    }
+    finishStream() {
+        if (this.pendingLimit) throw new StoryTransportError("本轮已达到输出或上下文上限。",this.text);
+    }
+    streamText(record: Record<string, unknown>, delta: string, resuming: boolean) {
+        const choice = (record.choices as {message?: {content?: unknown}; delta?: {content?: unknown}}[] | undefined)?.[0];
+        const text = (value: unknown) => typeof value === "string" ? value :
+            Array.isArray(value) ? value.map(p=>typeof p === "string" ? p :
+                (p?.type === "text" || p?.type === "output_text") && typeof p.text === "string" ? p.text : "").join("") : "";
+        const snapshot = text(choice?.message?.content);
+        if (snapshot && snapshot.startsWith(this.text)) return snapshot.slice(this.text.length);
+        const part = Array.isArray(choice?.delta?.content) ? text(choice.delta.content) : delta;
+        return resuming && this.text.length >= 4 ? storySuffix(this.text,part) : part;
+    }
     // Heartbeats and usage-only records must not keep a stalled story alive.
-    observe(data: unknown, text = "", reasoning = "") {
+    observe(data: unknown, text = "", reasoning = "", allowContinuation = false) {
         const state = marker(data);
         this.text += text;
+        if (state === "limit" && allowContinuation) {
+            this.pendingLimit = true;
+            return true;
+        }
         if (state === "limit") throw new StoryTransportError("本轮已达到输出或上下文上限。", this.text);
         if (state === "other") throw new StoryTransportError("接口返回了异常结束标记。", this.text);
         if (state === "end") return true;

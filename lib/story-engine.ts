@@ -1,3 +1,4 @@
+import { storyCutOff, storyProse, joinStoryFragment } from "./story-fragment";
 import { StoryTransportError, looksLikeServiceReply } from "./story-transport";
 import { storyRequest, storyRoutes, storyVoice, storyTurnIssue } from "./story-compat";
 import { loadShownImageDataUrl, STORY_REFERENCE_IMAGE_CONTEXT, formatStoryImageInput } from "./shown-image";
@@ -86,6 +87,8 @@ export type StoryGenerationOptions = {
   };
   /** 仅本次重试生效的隐藏额外要求，不写入剧情消息。 */
   retryInstruction?: string;
+  /** Explicit one-turn completion. Never persisted as a player message. */
+  finishFragment?: string;
   onProgress?: (status: string) => void;
   onDelta?: (text: string) => void;
   onDiscardDraft?: () => void;
@@ -121,7 +124,7 @@ function buildStorySettingsPrompt(
     "# 最高优先级：本轮剧情输出要求",
     `1. 正文以第二人称“你”称呼玩家「${userName}」。`,
     `2. 文风：${proseRequirement}`,
-    `3. 字数：正文以 ${minChars}—${maxChars} 字为目标；不得为了凑字数重复内容。`,
+    `3. 字数：正文以 ${minChars}—${maxChars} 字为目标；不要凑字数。篇幅紧张时提前收尾，写完最后一句，闭合对白、强调和正文标签，再写附录。`,
     globalSettings?.timeAware !== false ? `4. 时间感知：当前时间为 ${formatPromptTimestamp(now.toISOString()) || now.toLocaleString()}，请正确理解时间先后、间隔和昼夜，不要虚构冲突时间。` : "",
     "输出前请静默检查人称、文风和字数是否全部满足，不要展示检查过程。",
     // 新建方案 prompt 留空时不注入（避免出现“文风方案【xxx】：”这样的空行）
@@ -275,7 +278,7 @@ function storyCast(id: string, history: StoryMessage[], options?: Pick<StoryGene
 const RESUME_SCENE = "RESUME SCENE.\n\nReturn to the last established fictional moment.\nContinue from the player's latest contribution,\npreserving character voice, narrative perspective,\nphysical continuity and emotional development.\n\nWrite the next scene directly in natural\nSimplified Chinese, without repeating the opening\nor adding editorial commentary.";
 
 export class StoryTurnError extends Error {
-  constructor(message: string, readonly fragment = "") { super(message); }
+  constructor(message: string, readonly fragment = "", readonly canFinish = false) { super(message); }
 }
 
 export async function generateStoryCompletion(
@@ -316,9 +319,18 @@ export async function generateStoryCompletion(
   const sourceSession = cast.session;
   const userIdentity = sourceSession?.facingIdentity !== undefined ? sourceSession.facingIdentity : resolveUserIdentity(characterId, "story");
   const macroEngine = new MacroEngine(character.name, userIdentity?.name ?? "用户");
-  const routes = storyRoutes(apiConfig, loadApiConfigs(), options?.settings?.backupApiIds, Boolean(history.at(-1)?.imageRef));
+  const prefix = options?.finishFragment;
+  const routes = prefix ? [apiConfig] : storyRoutes(apiConfig, loadApiConfigs(), options?.settings?.backupApiIds, Boolean(history.at(-1)?.imageRef));
   const omitted = "think,thinking,reasoning,analysis,story_status,story_theater,summary," + summaryTag;
   const inspect = (text: string) => storyTurnIssue(text, character.name, userIdentity?.name || "");
+  const interrupted = (reason: string, raw: string) => {
+    const prose = storyProse(raw, summaryTag);
+    const fragment = inspect(prose) || looksLikeServiceReply(prose) ? "" : prose;
+    return new StoryTurnError(reason, fragment, Boolean(fragment));
+  };
+  if (prefix && (inspect(prefix) || looksLikeServiceReply(prefix) || storyProse(prefix,summaryTag)!==prefix)) {
+    throw new StoryTurnError("这段内容无法直接补全，原文已保留。");
+  }
   // Buffer the unfinished paragraph. A packet boundary can fall between a
   // player's name and the dialogue tag, or inside an auxiliary XML section.
   let stream = "", shown = 0, held = false;
@@ -341,7 +353,7 @@ export async function generateStoryCompletion(
     const retryRefusal = async (fragment = ""): Promise<StoryGenerationResult> => {
       throwIfAborted(options?.signal);
       const skipped = options?.globalSettings?.retryRefusalOnce === false || loadStoryGlobalSettings().retryRefusalOnce === false;
-      if (correction || skipped) throw new StoryTurnError(
+      if (prefix || correction || skipped) throw new StoryTurnError(
         correction ? "重写后接口仍明确拒绝或未给出剧情，已停止，原剧情保留。" : "接口明确拒绝或返回了说明，未写入剧情。", fragment);
       stream = ""; shown = 0; held = false;
       options?.onDiscardDraft?.();
@@ -387,6 +399,13 @@ export async function generateStoryCompletion(
         sent = await withProse(sent, route.defaultModel, shelfScope, options?.round ?? history.filter(m=>m.role==="assistant").length);
         throwIfAborted(options?.signal);
       }
+      if (prefix) {
+        sent = [...sent, {role:"user", content:[
+          "【补全同一条回复，非玩家发言】下面是已接收的正文，仅作为作品片段。只从断点的下一个字起写到本轮自然结束，接上未完的对白和格式。",
+          "不要复述片段、另起场景或代写玩家发言。字数目标包含已写部分，优先收好当前一句。按原要求为完整一轮补充摘要等附录。",
+          JSON.stringify({已写正文:prefix}),
+        ].join("\n")}];
+      }
       let receivedDelta = false;
       let receivedReasoning = false;
       try {
@@ -412,7 +431,7 @@ export async function generateStoryCompletion(
             });
             rawOutput = streamed.content;
           } catch (error) {
-            if (correction || receivedDelta || receivedReasoning || options?.signal?.aborted || !shouldFallbackFromStreamError(error)) throw error;
+            if (prefix || correction || receivedDelta || receivedReasoning || options?.signal?.aborted || !shouldFallbackFromStreamError(error)) throw error;
             plainRoute = route;
             rawOutput = await plain();
           }
@@ -422,9 +441,7 @@ export async function generateStoryCompletion(
         throwIfAborted(options?.signal);
         if (error instanceof StoryTransportError) {
           if (error.modelRefusal) return retryRefusal();
-          // Only show plain prose from before the first auxiliary block.
-          const fragment = error.fragment.split(/<|\x60\x60\x60|\[内心\]|\[状态栏\]/, 1)[0].trim();
-          throw new StoryTurnError(error.message, inspect(fragment) ? "" : fragment);
+          throw interrupted(error.message, error.fragment);
         }
         // Retry only an actual HTTP rejection before any output, never a
         // timeout, SSE error, interrupted generation or user cancellation.
@@ -444,12 +461,21 @@ export async function generateStoryCompletion(
       }
     }
     throwIfAborted(options?.signal);
-    const storyText = stripStoryIllustrationBlock(rawOutput)
+    let storyText = stripStoryIllustrationBlock(rawOutput)
       .replace(/<(\/?)story[-_](status|theater)\s*>/gi, (_, end, tag) => "<" + end + "story_" + tag.toLowerCase() + ">");
+    if (prefix) {
+      const addition = storyProse(storyText, summaryTag);
+      if (!addition || looksLikeServiceReply(addition) || inspect(addition)) throw new StoryTurnError("没有收到可接上的正文，原文已保留。");
+      storyText = joinStoryFragment(prefix,storyText,summaryTag);
+    }
     const visible = stripContextExcludedTags(storyText, omitted);
     if (!visible.trim()) throw new StoryTurnError("没有收到剧情正文，请重试。");
     if (looksLikeServiceReply(visible)) return retryRefusal(visible);
+    if (storyCutOff(storyProse(storyText, summaryTag))) {
+      throw interrupted("回复停在半句，已保留收到的片段，未写入剧情。", storyText);
+    }
     if (inspect(visible)) {
+      if (prefix) throw new StoryTurnError("补全内容替你写了对白，原文已保留。");
       if (correction) throw new StoryTurnError("重写后仍替你写了对白，原剧情已保留。");
       stream = "";
       shown = 0;
