@@ -46,7 +46,8 @@ export function proseScope(id: string, name: string, session?: StorySession | nu
       return parseProviderResponse(req.providerKind,data).content;
     }};
   };
-  return {key, name, valid, route};
+  const [,world,account]=JSON.parse(key);
+  return {key, name, valid, route, commonKey:JSON.stringify(["float-style-global/1",world,account])};
 }
 
 export async function withProse<T extends {role: string; content: unknown}>(
