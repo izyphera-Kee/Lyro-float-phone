@@ -3,9 +3,9 @@ import type {createStyleSync,StyleCommand,StyleStatus} from "./story-style-sync"
 export function createStyleShelf() {
   type Sample = { text: string; scene: string; craft: string; cue?: string; approved?: boolean };
   type Route = { model: string; run: (instructions:string, text:string, ctrl:AbortController)=>Promise<string> };
-  type Shelf = { enabled: boolean; rows: Sample[] };
+  type Shelf = { mode?:"private"|"common"|"both"; enabled: boolean; rows: Sample[] };
   type Scope = {
-    key: string; name: string; valid: () => boolean;
+    commonKey?:string; common?:boolean; key: string; name: string; valid: () => boolean;
     route?: () => Route | undefined;
     pack?: (text: string) => Promise<unknown>;
     unpack?: (value: unknown) => Promise<string>;
@@ -73,6 +73,59 @@ export function createStyleShelf() {
     const auto=detect(text);
     const cue=cleanCue(item.cue,text);
     return {text,...(cue?{cue,approved:local&&item.approved===true}:{}),scene:own(scenes,item.scene)?item.scene:auto.scene,craft:own(techniques,item.craft)?item.craft:auto.craft};
+  }
+  // Cross-cast entries carry only versioned selections. Never copy a free-form
+  // cue, passage, cast label, local key or route across this boundary.
+  function sharedScope(scope:Scope):Scope{
+    if(!scope.commonKey||scope.common)throw Error();
+    const {valid,pack,unpack}=scope;
+    return {key:scope.commonKey,name:"全局共用",common:true,valid,pack,unpack};
+  }
+  type Part=Record<string,[string,RegExp,string]>;
+  const lens:Part={
+    habit:["熟悉的习惯",/habit|routine|familiar|ritual/,"Notice a slight change in an established habit."],
+    recall:["记忆的回声",/memor|remember|recall|history|earlier|past|shared event/,"Let a present detail echo a memory established here."],
+    sense:["身体先察觉",/breath|sensory|skin|body|physic|touch|bodily|tactile/,"Register a bodily response before naming its cause."],
+    room:["环境的变化",/surround|setting|object|sound|light|space|environment/,"Let a change nearby interrupt a thought."],
+    phrase:["话里的异常",/diction|word|phrase|pronoun|address|choice of language/,"Notice an unusual word in an otherwise ordinary line."],
+    gap:["没说出口的部分",/silence|unsaid|omit|withhold|absence|unspoken|hesitat/,"Stay with what the speaker nearly says."],
+    motion:["动作的偏差",/motion|gesture|movement|halfway|action/,"Follow a gesture that changes midway."],
+    look:["视线的落点",/glance|gaze|look|watch|sight/,"Follow a shift in the viewpoint character's attention."],
+    close:["视角里的细节",/./,"Linger on a detail only this viewpoint would select."]
+  };
+  const turnOfFeeling:Part={
+    contrast:["同时有两种心思",/conflict|tension|both|two |mixed|contradi|competing|oppos/,"Give two impulses different outlets in speech and action."],
+    protect:["在意却有顾虑",/fear|risk|vulnerab|protect|worry|afraid|anxiety/,"Show what admitting the feeling might cost here."],
+    disguise:["语气里藏着心思",/mask|hid|cover|deflect|joke|teas|disguis|humor/,"Let the tone conceal a concern the timing betrays."],
+    shift:["对眼前的事改观",/rethink|revis|realiz|belief|assum|refram|misread|recogn/,"Let that evidence revise an initial assumption."],
+    want:["愿望慢慢显露",/wish|desir|want|need|longing|motive/,"Let an unspoken wish shape the next small choice."],
+    carry:["上一刻的情绪还在",/linger|remain|carry|after|residu|echo/,"Carry the last emotion into an ordinary task."],
+    answer:["回应对方的反应",/react|answer|reply|response|partner|other person/,"Let the other person's last response change the stakes."],
+    stake:["当下的分量",/./,"Show why it matters in this relationship now."]
+  };
+  const cadence:Part={
+    break:["句子忽然变短",/short|clip|cut|fragment|break|abrupt/,"Shorten the sentence at the turn."],
+    pause:["停一拍才回应",/delay|beat|pause|wait|silence|hesitat|timing/,"Let a beat pass before the response."],
+    syntax:["句式跟着情绪走",/rhythm|cadence|synt|sentence|pace|tempo/,"Shift sentence rhythm as composure changes."],
+    repeat:["同一句话换了意味",/repet|repeat|recur|echo|return/,"Revisit one detail with a changed meaning."],
+    omit:["在解释前收住",/implicit|unspoken|unsaid|omit|explain|subtext|unstat/,"End the beat before explaining it."],
+    speech:["落到下一句对白",/line|dialog|speech|spoken|voice|say|ask|reply|word/,"Let it change the next line in this speaker's own voice."],
+    act:["落到下一步动作",/./,"Let the next action carry the change."]
+  };
+  function portable(input:Partial<Sample>):Sample{
+    const parts=typeof input.text==="string"?input.text.split("/"):[];
+    const [v,scene,craft,a,b,c]=parts;
+    if(parts.length!==6||v!=="g1"||!own(scenes,scene)||!own(techniques,craft)||
+      !own(lens,a)||!own(turnOfFeeling,b)||!own(cadence,c))throw Error("无效的共用写法。");
+    const text=parts.join("/");
+    const cue=cleanCue([lens[a][2],turnOfFeeling[b][2],cadence[c][2]].join(" "),text);
+    if(!cue)throw Error("无效的共用写法。");
+    return {text,scene,craft,cue,approved:true};
+  }
+  function suggest(row:Sample){
+    const source=row.approved&&row.cue?row.cue:techniques[row.craft][2];
+    const pick=(parts:Part)=>Object.keys(parts).find(k=>parts[k][1].test(source))!;
+    return portable({text:["g1",row.scene,row.craft,pick(lens),pick(turnOfFeeling),pick(cadence)].join("/")});
   }
   function readFile(raw:string):Sample[]{
     const obj=JSON.parse(raw);
@@ -144,13 +197,20 @@ export function createStyleShelf() {
     const entry=await transaction(scope);
     if(!entry)return {shelf:{enabled:true,rows:[]} as Shelf,rev:undefined as string|undefined};
     const value=JSON.parse(scope.unpack?await scope.unpack(entry.data):String(entry.data));
-    const shelf:Shelf={enabled:value.enabled===true,rows:value.rows.map((x:Sample)=>parse(x,true))};
+    const shelf:Shelf={enabled:value.enabled===true,mode:value.mode==="private"||value.mode==="common"?value.mode:"both",
+      rows:value.rows.map((x:Sample)=>scope.common?portable(x):parse(x,true))};
     return {shelf,rev:entry.rev};
   }
   async function hint(scope:Scope,model:string,previous:string,recent:string,turn:number){
     if(!hydrogen(model)||typeof indexedDB==="undefined")return "";
     try{
       const {shelf}=await read(scope);
+      if(!scope.valid()||!shelf.enabled)return "";
+      if(scope.commonKey&&shelf.mode!=="private"){
+        const shared=await read(sharedScope(scope)).catch(()=>undefined);
+        const extra=shared?.shelf.rows||[];
+        shelf.rows=shelf.mode==="common"?extra:[...shelf.rows,...extra];
+      }
       return scope.valid()?choose(shelf,model,previous,recent,turn):"";
     }catch{return ""}
   }
@@ -169,7 +229,7 @@ export function createStyleShelf() {
     const guarded={...scope,valid};
     if(!bridge||!valid())return {linked:false,message:""};
     return bridge.run(guarded,{
-      norm,parse,
+      norm,parse:scope.common?portable:parse,
       read:async()=>{const {shelf,rev}=await read(guarded);return {rows:shelf.rows,rev}},
       write:async(rows,rev)=>{
         const current=await read(guarded);
@@ -184,10 +244,11 @@ export function createStyleShelf() {
     if(!force&&scope.key===lastWake&&Date.now()-lastTime<20000)return;
     lastWake=scope.key;lastTime=Date.now();
     void exchange(scope,"auto",undefined,()=>!dismiss).catch(()=>{});
+    if(scope.commonKey)void exchange(sharedScope(scope),"auto",undefined,()=>!dismiss).catch(()=>{});
   }
   let dismiss: (()=>void)|undefined;
   function hide(){dismiss?.()}
-  async function open(scope:Scope,excerpt=""){
+  async function open(scope:Scope,excerpt="",parent?:Scope){
     hide();
     const dialog=document.createElement("dialog");
     dialog.setAttribute("aria-label","剧情文风库");
@@ -255,7 +316,7 @@ export function createStyleShelf() {
       if(!live()||busy)return;
       busy=true;main.inert=true;
       try{
-        state=await store(scope,next,state.rev);
+        state=await store(scope,{...state.shelf,...next},state.rev);
         savedHere=true;
         if(live()){if(!stay)list(msg);return true}
         else if(scope.valid())wake(scope,true);
@@ -339,10 +400,48 @@ export function createStyleShelf() {
       button(bar,"先存着",()=>list("提示已保存，暂用通用写法。"));
       button(bar,"确认启用",()=>void save({...state.shelf,rows:state.shelf.rows.map(r=>rows.includes(r)?{...r,approved:true}:r)},"已启用 "+rows.length+" 条专属提示"),"main");
     }
+    async function share(row:Sample){
+      if(!scope.commonKey||!live()||busy)return;
+      main.replaceChildren();say("共用写法");
+      const target=sharedScope(scope);
+      let other:Awaited<ReturnType<typeof read>>;
+      try{other=await read(target)}catch{if(live())list("暂时无法打开全局库。");return}
+      if(!live())return;
+      const entry=suggest(row),[,,,a,b,c]=entry.text.split("/");
+      el(main,"small",scenes[entry.scene][0]+" · "+(row.approved?"根据已核对的提示搭配":"根据分类搭配")+"，可调整。全局只保存写法和分类。");
+      const fields=el(main,"div","","line");
+      const x=select(fields,"从哪里写起",lens,a),y=select(fields,"情绪变化",turnOfFeeling,b),z=select(fields,"怎么收尾",cadence,c);
+      const preview=el(main,"article");
+      el(preview,"small","其他角色能参考的英文提示");
+      const note=el(preview,"div");
+      const bar=el(main,"footer");
+      button(bar,"返回",()=>list());
+      const current=()=>portable({text:["g1",row.scene,row.craft,x.value,y.value,z.value].join("/")});
+      const add=button(bar,"加入全局",async()=>{
+        if(busy||!live())return;
+        busy=true;main.inert=true;
+        try{
+          const rows=merge(other.shelf.rows,[current()]);
+          await store(target,{enabled:true,rows},other.rev);
+          if(live())list("已加入全局。原收藏仍在专属库。");
+          void exchange(target,"auto").catch(()=>{});
+        }catch{say("未加入。请检查全局库是否已满或重新打开。")}
+        finally{busy=false;main.inert=false}
+      },"main");
+      function update(){
+        const item=current();
+        note.textContent=item.cue!;
+        add.disabled=other.shelf.rows.some(r=>r.text===item.text);
+        add.textContent=add.disabled?"已在全局库":"加入全局";
+      }
+      x.onchange=y.onchange=z.onchange=update;update();
+      el(main,"small","同一世界的角色都能用。已开启全局同步时，这份写法也会同步。移除时请在全局库单独操作。");
+    }
     function syncPanel(refresh:boolean){
       if(!bridge||!allowed())return;
       const host=bridge.host;
-      const box=el(main,"details"),title=el(box,"summary","双向同步 · 关");
+      const label=scope.common?"全局同步":scope.commonKey?"专属同步":"双向同步";
+      const box=el(main,"details"),title=el(box,"summary",label+" · 关");
       const panel=el(box,"div");
       let linked=false;
       const present=()=>live()&&panel.isConnected;
@@ -350,7 +449,7 @@ export function createStyleShelf() {
         if(!present()||busy&&cmd!=="status")return;
         panel.inert=true;
         if(cmd!=="status"){
-          title.textContent="双向同步 · 正在同步…";
+          title.textContent=label+" · 正在同步…";
           panel.replaceChildren();
         }
         try{
@@ -371,12 +470,12 @@ export function createStyleShelf() {
       const draw=(info:StyleStatus)=>{
         linked=info.linked;
         panel.replaceChildren();panel.inert=false;
-        title.textContent="双向同步 · "+(!info.linked?"关":info.paused?"已暂停":info.expired?"已失效":info.invite?"待配对":"开");
-        if(info.linked&&!info.paused&&!info.expired&&info.message.startsWith("上次同步"))title.textContent="双向同步 · 已同步 "+info.message.slice(5);
+        title.textContent=label+" · "+(!info.linked?"关":info.paused?"已暂停":info.expired?"已失效":info.invite?"待配对":"开");
+        if(info.linked&&!info.paused&&!info.expired&&info.message.startsWith("上次同步"))title.textContent=label+" · 已同步 "+info.message.slice(5);
         if(info.message){el(panel,"small",info.message);if(!info.linked||info.expired)box.open=true}
         if(!info.linked){
-          el(panel,"p",host?"先在这里生成配对码，再到 Float 对应角色的文风库粘贴一次。":"在 isline 对应角色的文风库打开双向同步，复制配对码。");
-          el(panel,"small","仅同步当前库的选段、分类和提示（含启用状态）。原文一起加密上传，移除也会同步。自动参考开关各自保留。");
+          el(panel,"p",scope.common?(host?"生成一次配对码，在 Float 的「全局共用」里粘贴。":"在 isline 的「全局共用」里生成配对码。"):host?"先在这里生成配对码，再到 Float 对应角色的文风库粘贴一次。":"在 isline 对应角色的文风库打开双向同步，复制配对码。");
+          el(panel,"small",scope.common?"只同步全局写法和分类，移除也会同步。专属收藏、角色信息和参考范围留在各自的库。":"仅同步当前库的选段、分类和提示（含启用状态）。原文一起加密上传，移除也会同步。自动参考开关各自保留。");
           if(host)button(panel,"开启并生成配对码",()=>{
             if(window.confirm("开启「"+scope.name+"」的双向同步？当前库将加密上传。配对码只交给自己的 Float。"))void run("create");
           },"main");
@@ -390,7 +489,7 @@ export function createStyleShelf() {
         if(info.invite&&!info.paused){
           const code=el(panel,"input");code.readOnly=true;code.value=info.invite;code.setAttribute("aria-label","配对码");
           button(panel,"复制配对码",async()=>{
-            try{await navigator.clipboard.writeText(code.value);say("已复制，去 Float 对应角色的文风库粘贴。")}
+            try{await navigator.clipboard.writeText(code.value);say(scope.common?"已复制，去 Float 的「全局共用」粘贴。":"已复制，去 Float 对应角色的文风库粘贴。")}
             catch{code.focus();code.select();say("请长按复制配对码。")}
           },"main");
         }
@@ -410,7 +509,34 @@ export function createStyleShelf() {
     function list(msg="",refresh=true){
       main.replaceChildren();say(msg);
       const {enabled,rows}=state.shelf;
-      const bar=el(main,"div","","line");el(bar,"strong","收藏 "+rows.length+" 段");
+      if(scope.common){
+        const bar=el(main,"div","","line");
+        if(parent)button(bar,"返回专属库",()=>void open(parent));
+        el(bar,"strong","共用写法 "+rows.length+" 条");
+        el(main,"small","同一账号、同一世界配对一次，所有角色都能用。这里只存写法，不含人名和剧情。");
+        syncPanel(refresh);
+        if(!rows.length)el(main,"p","从专属库选一段，点「共用写法」就能加入。");
+        for(const row of rows){
+          const card=el(main,"article");
+          el(card,"small",scenes[row.scene][0]+"　/　"+techniques[row.craft][0]);
+          el(card,"div",row.cue);
+          button(card,"移除",()=>{
+            if(window.confirm("从全局库移除这条写法？同步后另一端也会移除。原收藏会保留。"))
+              void save({enabled:true,rows:rows.filter(x=>x!==row)},"已移除");
+          });
+        }
+        return;
+      }
+      if(scope.commonKey){
+        const nav=el(main,"div","","line");
+        const mode=select(nav,"此处参考 ",{both:["专属＋全局"],private:["只用专属"],common:["只用全局"]},state.shelf.mode||"both");
+        mode.onchange=async()=>{
+          if(!await save({...state.shelf,mode:mode.value as Shelf["mode"]},enabled?"参考范围已保存":"范围已保存，自动参考仍关闭"))mode.value=state.shelf.mode||"both";
+        };
+        button(nav,"全局共用",()=>void open(sharedScope(scope),"",scope));
+        el(main,"small","专属收藏只供这里使用。点「共用写法」可把写法单独放进全局库。");
+      }
+      const bar=el(main,"div","","line");el(bar,"strong","专属收藏 "+rows.length+" 段");
       const toggle=button(bar,enabled?"自动参考 · 开":"自动参考 · 关",()=>void save({enabled:!enabled,rows},enabled?"已停用自动参考":"已开启，仅 Hydrogen 剧情生效"),enabled?"main":"");
       toggle.setAttribute("aria-pressed",String(enabled));
       syncPanel(refresh);
@@ -445,6 +571,7 @@ export function createStyleShelf() {
           el(card,"div",row.text.length>85?row.text.slice(0,85)+"…":row.text);
           const ops=el(card,"footer");
           button(ops,"查看与编辑",()=>edit(row.text,row));
+          if(scope.commonKey)button(ops,"共用写法",()=>void share(row));
           button(ops,"移除",()=>{if(window.confirm("从文风库移除这段？已配对的另一端同步时也会移除。原剧情会保留。"))void save({enabled,rows:rows.filter(x=>x!==row)},"已移除")});
         }
         if(!body.childElementCount)el(body,"p","这个场景还没有收藏。");
@@ -453,6 +580,6 @@ export function createStyleShelf() {
     }
     if(excerpt)edit(excerpt);else list();
   }
-  return {open,hide,hint,wake,connect,exchange,choose,detect,readFile,merge,hydrogen,analyze,cleanCue};
+  return {sharedScope,suggest,portable,open,hide,hint,wake,connect,exchange,choose,detect,readFile,merge,hydrogen,analyze,cleanCue};
 }
 export const styleShelf=createStyleShelf();

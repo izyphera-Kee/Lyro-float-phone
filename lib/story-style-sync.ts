@@ -2,7 +2,7 @@ import type { shelf96 } from "./isline-shelf";
 
 type Row = {text:string;scene:string;craft:string;cue?:string;approved?:boolean};
 type Snapshot = {rows:Row[];rev?:string};
-type Scope = {key:string;name:string;valid:()=>boolean};
+type Scope = {common?:boolean;key:string;name:string;valid:()=>boolean};
 type Access = {
   read:()=>Promise<Snapshot>;
   write:(rows:Row[],rev?:string)=>Promise<void>;
@@ -10,7 +10,7 @@ type Access = {
   norm:(text:string)=>string;
 };
 type Link = {
-  code:string; device:string; paused:boolean; notify?:boolean; joined:boolean;
+  common?:boolean; code:string; device:string; paused:boolean; notify?:boolean; joined:boolean;
   rev:number; base:Record<string,string>; last?:number; joining?:boolean;
 };
 type Reply = {rev:number;at:number;box?:string;other?:boolean;paused?:boolean;paired?:boolean;expired?:boolean};
@@ -30,39 +30,44 @@ export function createStyleSync(api:ReturnType<typeof shelf96>,grant?:Grant){
       case "409":return "另一端刚有变化，请再同步一次。";
       case "full":return "合并超过 100 段，请先整理。两边的收藏都保留。";
       case "conflict":return "同一段有两种修改，点「立即同步」核对。";
-      case "code":return "请粘贴 isline 文风库里的完整配对码。";
+      case "code":return "请核对配对码。全局共用和角色专属的配对码不能混用。";
       case "stale":return "本机有新变化，请重新打开文风库。";
       default:return "暂未同步，本机收藏已保留。请联网后重试。";
     }
   };
   const status=(c:Link,message?:string):StyleStatus=>({
     linked:true,paused:c.paused,
-    invite:grant&&!c.joined?"ISW1-"+c.code.slice(5):undefined,
+    invite:grant&&!c.joined?(c.common?"ISG1-":"ISW1-")+c.code.slice(5):undefined,
     message:message||(c.notify?"本机已暂停，联网后通知另一端":c.paused?"已暂停":c.joining?"连接待确认":!c.joined?"等 Float 连接 · 配对码 15 分钟有效":c.last?"上次同步 "+new Date(c.last).toLocaleTimeString("zh-CN",{hour:"2-digit",minute:"2-digit"}):"等待同步")
   });
   async function work(scope:Scope,access:Access,cmd:StyleCommand,input=""):Promise<StyleStatus>{
     const slot="prose-v1:"+scope.key;
+    const common=!!scope.common,kind=common?"prose-global/1":"prose/1";
     const check=()=>{if(!scope.valid())throw Error("stale")};
     let link:Link|null=null;
     try{
       check();
       link=await api.local(slot);
       check();
+      if(link&&!!link.common!==common)throw Error("code");
       if(cmd==="status")return link?status(link):empty();
       if(!link&&cmd!=="create"&&cmd!=="join")return empty();
       if(link&&(cmd==="create"||cmd==="join"))return status(link);
-      if(!link&&cmd==="join"&&!/^ISW1-[a-f0-9]{64}$/.test(input.trim()))throw Error("code");
-      const c:Link=link||{code:grant?api.random():"ISB1-"+input.trim().slice(5),device:device(),joined:false,rev:0,base:{},paused:false};
+      if(!link&&cmd==="join"&&!(common?/^ISG1-[a-f0-9]{64}$/:/^ISW1-[a-f0-9]{64}$/).test(input.trim()))throw Error("code");
+      const c:Link=link||{common,code:grant?api.random():"ISB1-"+input.trim().slice(5),device:device(),joined:false,rev:0,base:{},paused:false};
       const save=async()=>{check();await api.local(slot,c);link=c};
       const call=async(action:string,params:object={}):Promise<Reply>=>{
         check();
         const res=await api.call(c.code,"style",{action,device:c.device,...params});
         check();return res;
       };
-      const seal=async(rev:number,rows:Row[],name?:string)=>api.seal(c.code,rev,JSON.stringify({kind:"prose/1",rows,name}));
+      const seal=async(rev:number,rows:Row[],name?:string)=>api.seal(c.code,rev,JSON.stringify(
+        common?{kind,rows:rows.map(row=>({text:row.text}))}:{kind,rows,name}
+      ));
       const decode=async(r:Reply)=>{
         const packet=JSON.parse(await api.open(c.code,r.rev,r.box!));
-        if(packet?.kind!=="prose/1"||!Array.isArray(packet.rows)||packet.rows.length>100)throw Error();
+        if(packet?.kind!==kind)throw Error("code");
+        if(!Array.isArray(packet.rows)||packet.rows.length>100)throw Error();
         const rows:Row[]=packet.rows.map((x:Row)=>access.parse(x,true));
         if(new Set(rows.map(x=>access.norm(x.text))).size!==rows.length)throw Error();
         return {rows,name:typeof packet.name==="string"?packet.name.slice(0,100):""};
@@ -113,7 +118,7 @@ export function createStyleSync(api:ReturnType<typeof shelf96>,grant?:Grant){
           const remote=r.box?await decode(r):undefined;
           if(!r.paired&&!grant&&!link){
             check();
-            if(!remote||!window.confirm("连接 isline「"+remote.name+"」和 Float「"+scope.name+"」？已有收藏将合并，之后两边的新增、修改和移除会同步。"))return empty();
+            if(!remote||!window.confirm(common?"合并两端的全局写法？此后同一世界的所有角色共用这次配对。移除也会同步，角色专属收藏保持独立。":"连接 isline「"+remote.name+"」和 Float「"+scope.name+"」？已有收藏将合并，之后两边的新增、修改和移除会同步。"))return empty();
           }
           const left=await index(rows);
           const right=remote?await index(remote.rows):undefined;
