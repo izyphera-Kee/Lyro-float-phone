@@ -1,6 +1,6 @@
 import type { shelf96 } from "./isline-shelf";
 
-type Row = {text:string;scene:string;craft:string;cue?:string;approved?:boolean};
+type Row = {text:string;scene:string;craft:string;cue?:string;globalCue?:string;approved?:boolean};
 type Snapshot = {rows:Row[];rev?:string};
 type Scope = {common?:boolean;key:string;name:string;valid:()=>boolean};
 type Access = {
@@ -74,7 +74,7 @@ export function createStyleSync(api:ReturnType<typeof shelf96>,grant?:Grant){
       };
       const index=async(rows:Row[])=>new Map(await Promise.all(rows.map(async row=>{
         const key=await api.hash(access.norm(row.text));
-        const hash=await api.hash(JSON.stringify([row.text,row.scene,row.craft,row.cue||"",!!row.approved]));
+        const hash=await api.hash(JSON.stringify([row.text,row.scene,row.craft,row.cue||"",!!row.approved,...(row.globalCue?[row.globalCue]:[])]));
         return [key,{row,hash}] as const;
       })));
       const base=async(rows:Row[])=>Object.fromEntries(Array.from(await index(rows),([key,item])=>[key,item.hash]));
@@ -133,12 +133,16 @@ export function createStyleSync(api:ReturnType<typeof shelf96>,grant?:Grant){
                 // Concurrent deletion and edit keep the edited copy. Enrich an
                 // independently saved duplicate without losing a reviewed cue.
                 if(!a||!b)winner=a||b;
-                else if(!before&&a.row.cue!==b.row.cue&&(!a.row.cue||!b.row.cue))winner=a.row.cue?a:b;
-                else if(!before&&a.row.cue===b.row.cue&&a.row.scene===b.row.scene&&a.row.craft===b.row.craft)winner=a.row.approved?a:b;
+                else if(!before&&(!a.row.globalCue||!b.row.globalCue||a.row.globalCue===b.row.globalCue)&&
+                  (a.row.cue===b.row.cue?a.row.scene===b.row.scene&&a.row.craft===b.row.craft:!a.row.cue||!b.row.cue)){
+                  const richer=a.row.cue===b.row.cue?(a.row.approved?a:b):(a.row.cue?a:b);
+                  const globalCue=a.row.globalCue||b.row.globalCue;
+                  winner=globalCue?{...richer,row:{...richer.row,globalCue}}:richer;
+                }
                 else {
                   if(cmd!=="sync"&&cmd!=="join")throw Error("conflict");
                   check();
-                  const show=(x:Row)=>x.scene+" / "+x.craft+" · "+(x.cue||"通用写法")+(x.approved?" · 已启用":"");
+                  const show=(x:Row)=>x.scene+" / "+x.craft+" · "+(x.cue||"通用写法")+(x.approved?" · 已启用":"")+(x.globalCue?" · 全局草稿 "+x.globalCue:"");
                   const answer=window.prompt("两边都改过这段："+a.row.text.slice(0,48)+"\n1 本机："+show(a.row)+"\n2 另一端："+show(b.row)+"\n输入 1 或 2。取消将保留两边原样。");
                   if(answer!=="1"&&answer!=="2")throw Error("conflict");
                   winner=answer==="1"?a:b;
