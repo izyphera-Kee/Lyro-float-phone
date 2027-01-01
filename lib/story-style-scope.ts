@@ -1,3 +1,6 @@
+import { loadApiConfigs, loadBindingConfig, resolveBinding } from "./settings-storage";
+import { buildProviderRequest, parseProviderResponse } from "./llm-provider-adapter";
+import { fetchLlmPayload } from "./llm-http";
 import { loadChatScope } from "./chat-scope-storage";
 import type { StorySession } from "./story-storage";
 import { styleShelf } from "./story-style-shelf";
@@ -10,7 +13,35 @@ export function proseScope(id: string, name: string, session?: StorySession | nu
       session?.independentStory ? session.id : null]);
   };
   const key = keyOf();
-  return {key, name, valid: () => keyOf() === key};
+  const valid = () => keyOf() === key;
+  // Resolve the active story route only when the user asks to analyze.
+  // Use the provider transport without history, plugins, prompt logs or retries.
+  const route = () => {
+    const current = () => {
+      const slot = resolveBinding(loadBindingConfig(),id,"story");
+      return loadApiConfigs().find(api => api.id === slot.apiConfigId);
+    };
+    const api = current();
+    if (!api?.apiKey || !api.defaultModel) return;
+    const check = (ctrl:AbortController) => {
+      const live = current();
+      if (!valid() || ctrl.signal.aborted || live?.id !== api.id ||
+          live.defaultModel !== api.defaultModel || live.baseUrl !== api.baseUrl ||
+          live.provider !== api.provider || live.apiKey !== api.apiKey) throw Error("剧情线路已变化。");
+    };
+    return { model:api.defaultModel, async run(instructions:string,text:string,ctrl:AbortController) {
+      check(ctrl);
+      const req = buildProviderRequest(api,null,[
+        {role:"system",content:instructions},{role:"user",content:text}
+      ],{stream:false,maxTokens:512});
+      const res = await fetchLlmPayload(req,{signal:ctrl.signal});
+      if (!res.ok) throw Error("提炼失败。");
+      const data = await res.json();
+      check(ctrl);
+      return parseProviderResponse(req.providerKind,data).content;
+    }};
+  };
+  return {key, name, valid, route};
 }
 
 export async function withProse<T extends {role: string; content: unknown}>(
