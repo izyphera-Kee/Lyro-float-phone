@@ -29,6 +29,37 @@ export default async function continuity(req){
   if(+req.headers.get('content-length')>size+4096)return reply(413)
   let x
   try{const raw=await req.text();if(raw.length>size+4096)return reply(413);x=JSON.parse(raw)}catch{return reply(400)}
+  // One separately signed, short-lived, owner-sealed invitation per channel.
+  // Read capability is distinct from the progress and route proof namespaces.
+  if(x?.op==='offer272'||x?.op==='inbox272'){
+   const sender=x.op==='offer272'
+   if(sender?hash(origin)!=='722f88ffa5553f636a65c6791916a1a7371b9fd78aafaf9d2f37be85a617fd2f':![backup,'95df5fdb005b08d6227b86ec33c266d956b3f365feb1abe7954350bd453b1da1'].includes(hash(origin)))return reply(403)
+   if(sender?!hex(x.channel):!hex(x.lookup))return reply(400)
+   const channel=sender?x.channel:hash(x.lookup),key='inbox272/'+channel
+   const t=Date.now()
+   if(sender){
+    const {at,body,sig}=x
+    if(!Number.isSafeInteger(at)||Math.abs(t-at)>120000||
+       typeof body!=='string'||(body!==''&&(!box(body)||body.length!==512))||
+       typeof sig!=='string'||!/^[0-9a-f]{128}$/.test(sig))return reply(400)
+    const pk=await crypto.subtle.importKey('jwk',publicKey,{name:'ECDSA',namedCurve:'P-256'},false,['verify'])
+    const msg=JSON.stringify(['isline-invite/1',channel,at,body])
+    if(!await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},pk,Buffer.from(sig,'hex'),Buffer.from(msg)))return reply(403)
+    const prev=await store.getMetadata(key)
+    if(prev&&!(prev.metadata?.at<at))return reply(409)
+    const options=prev?{onlyIfMatch:prev.etag}:{onlyIfNew:true}
+    const out=await store.set(key,JSON.stringify({at,body,sig}),{...options,metadata:{at}})
+    return out.modified?reply(200,{ok:true,at}):reply(409)
+   }
+   const prev=await store.getWithMetadata(key,{type:'text'})
+   if(!prev)return reply(410)
+   const {at,body,sig}=JSON.parse(prev.data)
+   if(!body||!Number.isSafeInteger(at)||at>t+120000||at+86400000<=t){
+    if(body&&at+86400000<=t)await store.set(key,'{}',{onlyIfMatch:prev.etag,metadata:{at}})
+    return reply(410)
+   }
+   return reply(200,{at,body,sig})
+  }
   if(!hex(x?.proof))return reply(400)
   const id=hash(protocol+'/id/'+x.proof),src=hash(origin)
   if(x.op==='start'){
