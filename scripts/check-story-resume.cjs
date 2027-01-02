@@ -16,7 +16,7 @@ const mocks = {
 function load(id) {
   if (mocks[id]) return mocks[id];
   if (cache.has(id)) return cache.get(id);
-  if (!/^\.\/(story-engine|character-expression|story-compat|abort-utils|chat-engine|api-helpers|generation-parameters|story-transport|sse-json|llm-provider-adapter)$/.test(id)) return {};
+  if (!/^\.\/(story-engine|character-expression|story-compat|abort-utils|chat-engine|api-helpers|generation-parameters|story-transport|story-fragment|sse-json|llm-provider-adapter)$/.test(id)) return {};
   const fileName = path.resolve(__dirname,"../lib", id + ".ts");
   const module = {exports:{}};
   cache.set(id, module.exports);
@@ -101,6 +101,35 @@ async function go(){
     calls=0;reply=r;await assert.rejects(turn());assert.equal(calls,1);
   }
   for (const line of ["「我不能继续这段剧情。」我合上剧本。","我不想继续。","I cannot stay here."]) assert(!looksLikeServiceReply(line));
+  // A successful finish flag is not sufficient for a broken line of dialogue.
+  const lead="我把书递给你。\n「**看看这",tail="一页。**」";
+  for (const transport of [
+    sse([record(lead,"stop"),"[DONE]"]),
+    ()=>Response.json({choices:[{message:{content:"<think>hidden</think><content>"+lead},finish_reason:"stop"}]}),
+    sse([record("<content>"+lead,"length")]),
+    sse([record(lead)],true),
+  ]) {
+    calls=0; reply=transport;
+    await assert.rejects(turn(),e=>e instanceof story.StoryTurnError && e.fragment===lead && e.canFinish);
+    assert.equal(calls,1);
+  }
+  for(const complete of ["「等我……」","我转过身。","**慢点。**","「我还以为——」","晚安","【黄昏】"]) {
+    reply=sse([record(complete,"stop"),"[DONE]"]);
+    assert.equal((await turn()).rawText,complete);
+  }
+  options={finishFragment:lead};
+  for(const replay of ["",lead]) {
+    calls=0; sent=[];
+    reply=sse([record("<think>hidden</think><content>"+replay+tail+"</content><summary>OK</summary>","stop"),"[DONE]"]);
+    const full=await turn();
+    assert.equal(full.rawText,"<content>"+lead+tail+"</content><summary>OK</summary>");
+    assert.equal(calls,1);assert.match(sent[0],/补全同一条/);assert.doesNotMatch(sent[0],/hidden/);
+  }
+  for (const fail of [no,passive,()=>new Response("busy",{status:503}),sse([record("一","stop"),"[DONE]"]),sse([record(lead,"stop"),"[DONE]"])]) {
+    calls=0; reply=fail;
+    await assert.rejects(turn(),story.StoryTurnError);assert.equal(calls,1);
+  }
+  options={};
   const cancel=new AbortController();
   calls=0;reply=no;options={signal:cancel.signal,onDiscardDraft:()=>cancel.abort()};
   await assert.rejects(turn());assert.equal(calls,1);

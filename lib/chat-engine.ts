@@ -789,6 +789,9 @@ async function readSseStream(
     let content = "";
     let rawResponse = "";
     let streamFinished = false;
+    // A choice ending is provisional for story gateways. [DONE] or EOF ends
+    // the stream. Bound the wait for providers that never close the socket.
+    let segmentDeadline = 0;
     let usage: ApiUsage | undefined;
     // 普通流只暂存可疑时间戳前缀。
     // 要求"所见即模型所写"的调用方（独家特调）把它整个关掉：增量来一个字出一个字，
@@ -798,7 +801,10 @@ async function readSseStream(
         : { push: (text: string) => text, flush: () => "" };
 
     // 容错解析：中转把长 JSON 行切开时做碎片重组，不再静默丢增量（见 sse-json.ts）
-    const sseParser = createSseJsonParser();
+    const sseParser = createSseJsonParser(story ? record => {
+        // Refuse to commit across a lost content packet, even if [DONE] follows.
+        if (/"(?:choices|candidates|delta|content|text)"\s*:/.test(record)) story.incomplete();
+    } : undefined);
     const handleParsed = async (parsed: unknown) => {
         const record = parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : {};
         if (record.error) {
@@ -808,7 +814,12 @@ async function readSseStream(
         }
         usage = mergeUsage(usage, parsed);
         const parts = parseProviderStreamDelta(providerKind, parsed);
-        if (story?.observe(record, parts.content, parts.reasoning)) streamFinished = true;
+        if (story) {
+            parts.content = story.streamText(record, parts.content, Boolean(segmentDeadline));
+            const ended = story.observeStream(record, parts.content, parts.reasoning);
+            if (parts.content.trim()) segmentDeadline = 0;
+            if (ended && !segmentDeadline) segmentDeadline = Date.now() + story.tailGrace();
+        }
         if (parts.reasoning) {
             await callbacks?.onReasoningDelta?.(parts.reasoning);
         }
@@ -830,13 +841,28 @@ async function readSseStream(
         for (const parsed of sseParser.pushEvent(eventText)) {
             await handleParsed(parsed);
         }
-        if (eventText.split("\n").some(line => /^data:\s*\[DONE\]\s*$/.test(line))) streamFinished = true;
+        if (eventText.split("\n").some(line => /^data:\s*\[DONE\]\s*$/.test(line))) {
+            if (story?.waitAfterDone()) segmentDeadline ||= Date.now() + story.tailGrace();
+            else streamFinished = true;
+        }
     };
 
+    async function readNext() {
+        if (!segmentDeadline) return reader.read();
+        const remaining = segmentDeadline - Date.now();
+        if (remaining <= 0) return;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            return await Promise.race([reader.read(), new Promise<undefined>(resolve => {
+                timer = setTimeout(() => resolve(undefined), remaining);
+            })]);
+        } finally { clearTimeout(timer); }
+    }
     try {
     while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+        const packet = await readNext();
+        if (!packet || packet.done) break;
+        const { value } = packet;
         buffer += decoder.decode(value, { stream: true });
         const parsed = parseSseEvents(buffer);
         buffer = parsed.rest;
@@ -853,7 +879,8 @@ async function readSseStream(
     for (const parsed of sseParser.flush()) {
         await handleParsed(parsed);
     }
-    if (story && !streamFinished) story.incomplete();
+    story?.finishStream();
+    if (story && !streamFinished && !segmentDeadline) story.incomplete();
     const finalContent = contentStripper.flush();
     if (finalContent) {
         content += finalContent;
@@ -903,7 +930,7 @@ export async function sendLLMStreamRequest(
     const request = buildProviderRequest(config, effectivePreset, requestMessages, { stream: true });
     publishDebugPromptSnapshot({ request, config, preset: effectivePreset, meta, options, requestKind: "completion" });
     const llmAbort = new AbortController();
-    const story = options?.onStoryProgress ? new StoryTransport(llmAbort, options.onStoryProgress) : undefined;
+    const story = options?.onStoryProgress ? new StoryTransport(llmAbort, options.onStoryProgress, config.defaultModel) : undefined;
     const llmTimeout = setTimeout(() => llmAbort.abort(), 500_000);
     const detachExternalAbort = attachExternalAbort(llmAbort, options?.signal);
 
